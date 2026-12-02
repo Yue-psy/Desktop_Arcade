@@ -14,7 +14,7 @@
 | 排名 / 排行榜 / 自动更新 / 成绩卡 | 已**物理删除**（5 个模块 + 4 个测试 + 3 个数据文件），程序零网络 |
 | 打包 | 上游 `build.ps1` 需要 `pwsh` 7，本机没有；已替换为纯 Python 的 `build.py`（+ `build.bat` 双击入口） |
 | 环境 | 本机自带 Python **缺 tkinter**，必须用 uv 拉取的 3.13.18；三个依赖均已装好并验证 |
-| 测试 | 摘除后 `python -m unittest discover -s tests -t . -v` → **103 tests OK** |
+| 测试 | 摘除后 `python -m unittest discover -s tests -t . -v` → **161 tests OK**（底座 103 + 图标 7 + 钓鱼 51） |
 
 三条不可动摇的工程红线：
 
@@ -376,18 +376,27 @@ icacls dist\DeskArcade-0.1.0-win-x64.exe /setintegritylevel M
 版本号改一处即可：`dib/__init__.py` 的 `__version__`。`config.VERSION`、EXE 名、
 版本资源、启动器页脚全部跟着变。
 
-### 5.4 本机实测产物
+### 5.4 本机实测产物（v0.1.0 正式版，2026-12-02）
 
 ```
 构建完成
   文件:    dist\DeskArcade-0.1.0-win-x64.exe
   版本:    0.1.0
-  大小:    19.1 MB (20026395 字节)          ← 加瘦身 excludes 之后
-  SHA-256: C66FCDAAB92AF82E9C32E3B1389851791C5090C63134B3F5734572984D57B4F0
+  大小:    18.6 MB (19504121 字节)
+  SHA-256: 203E403569B1C10AB809F69BB4678969948AFA5BB69772BB536299584AE832E1
 ```
 
-（瘦身前的两次产物：21,115,972 B / 20.14 MiB，SHA 见 git 历史。体积对比与 Tcl/Tk 成本
-核算见 5.7。）
+该产物由**干净工作区**构建（提交 `0f38ab6`），并已完成三项验证：
+
+| 验证 | 方法 | 结果 |
+| --- | --- | --- |
+| 冻结包完整性 | `exe --selftest` | **54 模块全通过**（含 `dib.games.fishing`） |
+| 图标是不是我们的 | 用 `ExtractIconExW` 取出 32×32 图标，与 `make_icon.render(32)` 逐像素比对 | **0 / 1024 像素不同**，恰好 3 色 |
+| 版本资源 | `GetFileVersionInfo` | `桌面游乐场` / `DeskArcade` / `DeskArcade-0.1.0-win-x64.exe` / 0.1.0 |
+
+> **注意：这个 SHA-256 标识的是「这一个文件」，不是可复现构建。**
+> 同一份源码连续构建两次，体积会差几百字节（PyInstaller one-file 的归档头含构建时间），
+> SHA 随之变化。所以发布时应当登记**实际发布文件**的哈希，不要指望 CI 能复算出固定值。
 
 `build.py` 第 5.5 步的冻结包自检（`exe --selftest`）实测输出：
 
@@ -421,21 +430,32 @@ CI 里判定「这次打包是否可用」；用户拿到 exe 后也能一条命
 
 ### 5.7 体积：实测、瘦身与预估
 
-**结论先说**：本产品最终 exe **比上游还小**，Tcl/Tk 的成本被「删掉的模块 + excludes 瘦身」抵消了。
+**结论先说**：本产品最终 exe **比上游还小 1.2 MB**，Tcl/Tk 的成本被「删掉的模块 + excludes 瘦身 + 换掉上游的两张大图」抵消了。
 
 | 阶段 | 字节 | MiB | 十进制 MB |
 | --- | --- | --- | --- |
 | 只排除 `win32ui`（= 上游的排除策略） | 21,115,972 | 20.14 | 21.12 |
-| **加瘦身 excludes（当前）** | **20,026,395** | **19.10** | **20.03** |
-| 瘦身收益 | −1,089,577 | −1.04（−4.9%） | −1.09 |
+| 加瘦身 excludes（无钓鱼，仍用上游大图 + BMP 版 ico） | 20,026,395 | 19.10 | 20.03 |
+| 换新图标（ico 361 KB→98 KB，png 195 KB→9 KB），无钓鱼 | 19,502,742 | 18.60 | 19.50 |
+| **最终版（含钓鱼，提交 `0f38ab6`）** | **19,504,121** | **18.60** | **19.50** |
 
-对照上游发布版 v0.2.4 的 20.7 MB（十进制）≈ 19.74 MiB：**我们比它小约 0.6 MiB**，
-尽管我们多打了整套 Tcl/Tk。原因有两条，都可核查：
+两条可核查的对照结论：
+
+1. **钓鱼这一款玩法的净成本约 1.4 KB**（19,504,121 − 19,502,742）。
+   这是同一天、同一套 PyInstaller、只多一个玩法包的**受控对比**，不是估的。
+2. **换图标省下约 447 KB**：旧 spec 把上游的 `desktop-icon-billiards.ico`(361,102)
+   ＋ `desktop-icon-billiards.png`(195,491) 当 data 打进包，现在换成
+   `desk-arcade.ico`(100,407) ＋ `desk-arcade.png`(8,924)。该项算术差 447,262 B，
+   与实测 523,653 B 的差额里约有 76 KB 是压缩率差异，未逐字节归因。
+
+对照上游发布版 v0.2.4 的 20.7 MB（十进制）：**我们比它小 1.2 MB**，
+尽管我们多打了整套 Tcl/Tk 和一整款新玩法。原因有三条：
 
 1. 删掉 `rank.py`(473) + `card.py`(281) + `leaderboard.py`(205) + `update.py`(115) +
    `release_notes.py`(36) 后，它们的依赖（`urllib`、`hmac`、`hashlib` 之外的网络/签名栈、
    Pillow 的字体/渐变渲染路径）不再被分析进包；
-2. 新增的 excludes 排掉了 40 余个从未触达的 stdlib 大件。
+2. 新增的 excludes 排掉了 40 余个从未触达的 stdlib 大件；
+3. 不再打包上游那两张 361 KB / 195 KB 的位图。
 
 **Tcl/Tk 的真实成本（直接量解释器文件得到，不是估的）**：
 
@@ -752,7 +772,8 @@ DEFAULT_RARITY = 0.3      # 目录、无扩展名、其它后缀
 - [x] venv 建立，`PIL 13.0.0 / pywin32 312 / comtypes 1.4.17 / PyInstaller 6.22.3` 全部导入成功
 - [x] `tkinter 8.6` 可用（uv 的 3.13.18）
 - [x] 排名/排行榜/更新/成绩卡/**release_notes** 摘除完毕，全仓库无 `urllib.request` 调用
-- [x] `python -m unittest discover -s tests -t . -v` → **103 tests OK**
+- [x] `python -m unittest discover -s tests -t . -v` → **161 tests OK**
+      （底座 103 + 图标 7 + 钓鱼 51）
 - [x] 启动器冒烟：窗口 1060x420、7 张卡片标题全部渲染、仅 `billiards` 可点、
       子进程命令行为 `[…python.exe, …app.pyw, --game, billiards]`
 - [x] **`build.py` 全流程实跑成功**：产出 `dist\DeskArcade-0.1.0-win-x64.exe`，
@@ -761,6 +782,12 @@ DEFAULT_RARITY = 0.3      # 目录、无扩展名、其它后缀
 - [x] 瘦身收益实测 −1.04 MiB（−4.9%），且自检仍全绿；体积与 Tcl/Tk 成本核算见 5.7
 - [x] `app.pyw --selftest` 源码侧通过（exit 0，53 模块）
 - [x] 环境确切版本落盘：`docs/ENVIRONMENT.md`（`pip freeze` 原文 + 4 条校验命令）
+- [x] **v0.1.0 正式版打包并从干净工作区复验**（`dist\DeskArcade-0.1.0-win-x64.exe`，
+      18.60 MiB）：`exe --selftest` **54 模块全通过**；从 exe 里用 `ExtractIconExW`
+      取出的 32×32 图标与 `make_icon.render(32)` **逐像素一致（0/1024）**；
+      版本资源四字段正确。详见 5.4
+- [x] 钓鱼接入后 `--selftest` 从 53 扩到 **54** 模块（补 `dib.games.fishing`；
+      玩法入口是惰性导入，不显式导入的话「冻结包里少打了个玩法」要到点卡片才炸）
 - [x] 品牌图标代码生成并通过逐尺寸客观验收：7 档 ICO 每档均满足
       「色数 = 3（透明/底色/白）+ 白色连通域 = 3（三块不粘连）」；
       倾斜在 24/32/48/64/128/256 六档均判定可辨，16px 因像素预算不足只告警（见 5.8）
