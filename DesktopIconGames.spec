@@ -72,8 +72,25 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    # Optional pywin32 GUI helpers pull in MFC, which the game does not use.
-    excludes=['win32ui'],
+    # 排除清单。前半段是上游就有的；后半段是合集化新增的瘦身项：
+    # 本产品不联网、不落数据库、不起线程池，也用不到打包器与测试框架。
+    # 任何一项被误伤都会在 `exe --selftest` 里立刻暴露（见 app.pyw 的 _selftest）。
+    excludes=[
+        # pywin32 的可选 GUI 助手会拖进 MFC，游戏不用。
+        'win32ui',
+        # 测试与开发工具（tests/ 不参与打包）
+        'test', 'unittest', 'doctest', 'pydoc', 'pdb', 'bdb', 'trace',
+        'distutils', 'setuptools', 'pkg_resources', 'pip', 'wheel', 'ensurepip', 'venv',
+        # 打包器自身
+        'PyInstaller',
+        # 运行时完全没碰的标准库大件
+        'sqlite3', 'asyncio', 'concurrent', 'multiprocessing',
+        'email', 'http', 'html', 'xml', 'xmlrpc',
+        'imaplib', 'poplib', 'smtplib', 'ftplib', 'telnetlib', 'nntplib', 'socketserver',
+        'curses', 'lib2to3', 'idlelib', 'turtle', 'turtledemo', 'tkinter.test',
+        # 未安装 / 未使用的第三方
+        'numpy', 'pytest', 'setuptools',
+    ],
     noarchive=False,
     optimize=0,
 )

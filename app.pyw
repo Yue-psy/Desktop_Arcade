@@ -20,11 +20,31 @@ def _selftest() -> int:
     不创建任何窗口，只靠退出码表达结果：0 = 通过，1 = 有导入失败。
     用途：CI 与用户拿到 exe 后可用 ``DesktopIconGames-<ver>-win-x64.exe --selftest``
     判断「打包是否完整」，比双击后闪退更容易排查。
+
+    这份清单刻意覆盖 **运行时真正用到的模块**（不只是顶层包），因为 spec 里加了
+    ``excludes`` 瘦身项：一旦瘦身误伤（例如排掉了 ``email`` 导致 ``urllib`` 炸，
+    或排掉 ``tkinter.ttk`` 让工具条起不来），自检必须能立刻抓到。
     """
+    modules = (
+        # 标准库：GUI 与进程/线程/序列化
+        'tkinter', 'tkinter.ttk', 'tkinter.filedialog', 'tkinter.messagebox',
+        'subprocess', 'queue', 'json', 'ctypes', 'ctypes.wintypes',
+        'threading', 'pathlib', 'tempfile', 'uuid', 'webbrowser', 'traceback',
+        # Pillow
+        'PIL', 'PIL.Image', 'PIL.ImageDraw', 'PIL.ImageFont', 'PIL.ImageTk',
+        # pywin32 / COM
+        'win32api', 'win32con', 'win32gui', 'win32process',
+        'win32com', 'win32com.client', 'win32com.shell', 'pythoncom',
+        'comtypes', 'comtypes.client',
+        # 本产品
+        'dib', 'dib.config', 'dib.settings', 'dib.games', 'dib.games.base',
+        'dib.shell', 'dib.panel', 'dib.art', 'dib.display', 'dib.diag',
+        'dib.hotkeys', 'dib.instance', 'dib.paths', 'dib.balls', 'dib.body',
+        'dib.table', 'dib.wallpaper', 'dib.white_ball', 'dib.watchdog',
+        'dib.overlay', 'dib.runner', 'dib.ui', 'dib.launcher',
+    )
     failures = []
-    for name in ('tkinter', 'PIL.Image', 'PIL.ImageTk', 'win32api', 'win32con', 'win32gui',
-                 'win32com.client', 'pythoncom', 'comtypes',
-                 'dib.config', 'dib.games', 'dib.launcher', 'dib.settings', 'dib.ui'):
+    for name in modules:
         try:
             __import__(name)
         except Exception as error:  # 记录后继续，一次性报全部问题
@@ -32,7 +52,7 @@ def _selftest() -> int:
     if failures:
         sys.stderr.write('selftest failed:\n  ' + '\n  '.join(failures) + '\n')
         return 1
-    sys.stderr.write('selftest ok\n')
+    sys.stderr.write(f'selftest ok ({len(modules)} modules)\n')
     return 0
 
 

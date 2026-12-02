@@ -51,6 +51,7 @@ desktop-icon-games/
 │
 ├── docs/
 │   ├── COLLECTION_ARCHITECTURE.md   # ★本文
+│   ├── ENVIRONMENT.md               # ★新增 可复现环境清单（pip freeze 原文 + 校验命令）
 │   └── images/                      # 上游截图（result-card.png 已属已删功能，仅作历史）
 │
 ├── dib/                        # 包本体
@@ -380,9 +381,12 @@ icacls dist\DesktopIconGames-0.1.0-win-x64.exe /setintegritylevel M
 构建完成
   文件:    dist\DesktopIconGames-0.1.0-win-x64.exe
   版本:    0.1.0
-  大小:    20.1 MB (21115972 字节)
-  SHA-256: 6DC94787651801177C86A711818026D698AFDE56D944F724A17D6836B35E1615
+  大小:    19.1 MB (20026395 字节)          ← 加瘦身 excludes 之后
+  SHA-256: C66FCDAAB92AF82E9C32E3B1389851791C5090C63134B3F5734572984D57B4F0
 ```
+
+（瘦身前的两次产物：21,115,972 B / 20.14 MiB，SHA 见 git 历史。体积对比与 Tcl/Tk 成本
+核算见 5.7。）
 
 `build.py` 第 5.5 步的冻结包自检（`exe --selftest`）实测输出：
 
@@ -413,6 +417,68 @@ CI 里判定「这次打包是否可用」；用户拿到 exe 后也能一条命
 
 > 另外：`icacls` 按控制台代码页输出（简体中文是 GBK），用 utf-8 严格解码会抛
 > `UnicodeDecodeError` 把真实原因盖掉 —— `build.py` 里已用 `errors='replace'` 处理。
+
+### 5.7 体积：实测、瘦身与预估
+
+**结论先说**：本产品最终 exe **比上游还小**，Tcl/Tk 的成本被「删掉的模块 + excludes 瘦身」抵消了。
+
+| 阶段 | 字节 | MiB | 十进制 MB |
+| --- | --- | --- | --- |
+| 只排除 `win32ui`（= 上游的排除策略） | 21,115,972 | 20.14 | 21.12 |
+| **加瘦身 excludes（当前）** | **20,026,395** | **19.10** | **20.03** |
+| 瘦身收益 | −1,089,577 | −1.04（−4.9%） | −1.09 |
+
+对照上游发布版 v0.2.4 的 20.7 MB（十进制）≈ 19.74 MiB：**我们比它小约 0.6 MiB**，
+尽管我们多打了整套 Tcl/Tk。原因有两条，都可核查：
+
+1. 删掉 `rank.py`(473) + `card.py`(281) + `leaderboard.py`(205) + `update.py`(115) +
+   `release_notes.py`(36) 后，它们的依赖（`urllib`、`hmac`、`hashlib` 之外的网络/签名栈、
+   Pillow 的字体/渐变渲染路径）不再被分析进包；
+2. 新增的 excludes 排掉了 40 余个从未触达的 stdlib 大件。
+
+**Tcl/Tk 的真实成本（直接量解释器文件得到，不是估的）**：
+
+| 文件 / 目录 | 未压缩 |
+| --- | --- |
+| `tcl86t.dll` | 1.75 MiB |
+| `tk86t.dll` | 1.52 MiB |
+| `tcl8.6/` 库目录（encodings、msgs、tzdata…） | 3.02 MiB |
+| `tk8.6/` 库目录 | 1.54 MiB |
+| `_tkinter.pyd` | 0.05 MiB |
+| **合计** | **7.88 MiB** |
+
+onefile 会做 zlib 压缩（`upx=True`，但 UPX 对 DLL 的收益有限），
+**进包后实测影响约 3.5–4.5 MiB**。也就是说：**如果能接受无界面，去掉 Tk 可以把 exe 压到 15 MB 左右 —— 但这不是可选项**，产品本体就是桌面图层 GUI。
+
+参考：`python313.dll` 单独就 5.87 MiB，stdlib（`Lib/`）未压缩 28.75 MiB（被 `base_library.zip` + `PYZ` 压到约 4 MiB）。所以 19 MiB 对「Python + Tk + Pillow + pywin32 + comtypes」这个组合已经接近下限。
+
+**当前 excludes 全部清单**（`DesktopIconGames.spec`）：
+
+```python
+excludes=[
+    'win32ui',                                                    # 上游原有：pywin32 的 MFC 助手
+    'test', 'unittest', 'doctest', 'pydoc', 'pdb', 'bdb', 'trace',  # 测试与调试
+    'distutils', 'setuptools', 'pkg_resources', 'pip', 'wheel',     # 构建工具链
+    'ensurepip', 'venv', 'PyInstaller',
+    'sqlite3', 'asyncio', 'concurrent', 'multiprocessing',          # 本产品不起线程池、不用数据库
+    'email', 'http', 'html', 'xml', 'xmlrpc',                       # 零网络
+    'imaplib', 'poplib', 'smtplib', 'ftplib', 'telnetlib',
+    'nntplib', 'socketserver',                                      # 零网络
+    'curses', 'lib2to3', 'idlelib', 'turtle', 'turtledemo', 'tkinter.test',
+    'numpy', 'pytest',
+]
+```
+
+**瘦身必须可验证，否则就是埋雷**：`app.pyw --selftest` 的清单已从 14 个模块扩到 **53 个**，
+覆盖运行时真正调用的路径（`tkinter.ttk` / `tkinter.filedialog`、`PIL.ImageDraw/ImageFont/ImageTk`、
+`win32com.shell`、`win32process`、`webbrowser`、`dib.overlay` / `dib.ui` / `dib.watchdog` …）。
+任何一条 excludes 误伤（例如排掉 `email` 让某个 import 链断掉），
+`build.py` 的第 5 步会直接失败并打印缺哪个模块。
+
+> 想再往下压的候选（本批未做，收益 < 1 MB，风险不低）：过滤 `tk8.6/demos`、
+> PIL 未使用的编解码插件、`comtypes.gen`。不值得为几百 KB 增加打包脆弱性。
+
+环境与确切版本的完整清单见 [`docs/ENVIRONMENT.md`](ENVIRONMENT.md)。
 
 ---
 
@@ -471,6 +537,9 @@ pyinstaller-6.22.3-py3-none-win_amd64.whl
 
 > **给全队的硬约定**：所有命令都用 `desktop-icon-games\.venv\Scripts\python.exe`，
 > 不要用裸 `python`。裸 `python` 一碰 Tk 就报 tkinter 缺失，会被误判成自己代码写错。
+>
+> 确切版本号、`pip freeze` 原文、4 条校验命令、`%TEMP%`/`%APPDATA%` 目录约定、
+> 以及踩过的 6 个坑，都在 [`docs/ENVIRONMENT.md`](ENVIRONMENT.md)。
 
 ### 6.3 Python 3.13 与上游 3.12 的兼容风险点
 
@@ -594,8 +663,11 @@ DEFAULT_RARITY = 0.3      # 目录、无扩展名、其它后缀
 - [x] 启动器冒烟：窗口 1060x420、7 张卡片标题全部渲染、仅 `billiards` 可点、
       子进程命令行为 `[…python.exe, …app.pyw, --game, billiards]`
 - [x] **`build.py` 全流程实跑成功**：产出 `dist\DesktopIconGames-0.1.0-win-x64.exe`，
-      20.1 MB，`exe --selftest` 在冻结包内通过（tkinter 确实被打进去了）
-- [x] `app.pyw --selftest` 源码侧通过（exit 0）
+      19.10 MiB（20,026,395 B，加瘦身 excludes 后；瘦身前 20.14 MiB），
+      `exe --selftest` 在冻结包内通过（53 个模块，tkinter 确实被打进去了）
+- [x] 瘦身收益实测 −1.04 MiB（−4.9%），且自检仍全绿；体积与 Tcl/Tk 成本核算见 5.7
+- [x] `app.pyw --selftest` 源码侧通过（exit 0，53 模块）
+- [x] 环境确切版本落盘：`docs/ENVIRONMENT.md`（`pip freeze` 原文 + 4 条校验命令）
 
 ### 未验证（需要真人 + 真实桌面会话，请勿假定成立）
 
