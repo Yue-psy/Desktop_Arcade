@@ -160,7 +160,8 @@ def run_pyinstaller(version: str) -> Path:
     )
     if result.returncode != 0:
         fail(f'PyInstaller 打包失败（退出码 {result.returncode}）。')
-    exe = DIST_DIR / 'DeskArcade.exe'
+    # 与 spec 里的 exe_name 必须一致：带版本后缀（下载分发时靠文件名区分版本）。
+    exe = DIST_DIR / f'DeskArcade-{version}-win-x64.exe'
     if not exe.is_file():
         fail(f'打包完成但未找到预期产物: {exe}')
     return exe

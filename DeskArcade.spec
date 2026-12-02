@@ -43,7 +43,11 @@ base_dir = SPECPATH
 entry_script = os.path.join(base_dir, 'app.pyw')
 icon_path = os.path.join(base_dir, 'assets', 'desk-arcade.ico')
 
-exe_name = 'DeskArcade'
+# 产物名带版本后缀：这个 exe 是下载分发出去的，用户目录里可能同时存在多个版本，
+# 靠文件名区分比靠「属性 → 详细信息」可靠得多。上游也是这个约定
+# （`DesktopIconBilliards-{version}-win-x64`），改名时别把后缀弄丢。
+# `config.EXE_PATTERN` 把版本段写成可选，所以丢了后缀不会有任何东西报错 —— 只能靠这里守住。
+exe_name = f'DeskArcade-{version}-win-x64'
 if not os.path.isfile(icon_path):
     raise SystemExit(f'Icon asset is missing: {icon_path}')
 

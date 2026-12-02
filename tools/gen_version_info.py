@@ -54,7 +54,7 @@ VSVersionInfo(
         StringStruct('FileVersion', '{version}'),
         StringStruct('InternalName', 'DeskArcade'),
         StringStruct('LegalCopyright', '上游 by LXG (MIT)'),
-        StringStruct('OriginalFilename', 'DeskArcade.exe'),
+        StringStruct('OriginalFilename', 'DeskArcade-{version}-win-x64.exe'),
         StringStruct('ProductName', '桌面游乐场'),
         StringStruct('ProductVersion', '{version}'),
         StringStruct('Comments', 'by LXG (MIT) · fork: desktop-icon-games')])
