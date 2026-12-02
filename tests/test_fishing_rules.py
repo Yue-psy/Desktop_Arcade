@@ -1,15 +1,18 @@
-"""钓鱼玩法的规则层单测：稀有度、窗口时长、计分、状态转移、钓场几何、零写入红线。
+"""钓鱼玩法的规则层单测：稀有度、窗口时长、计分、状态转移、水带几何、还原保证、写入红线。
 
-这些测试**不需要桌面会话**：``rules`` 与 ``pond`` 都不导入 win32 / PIL，
-所以沙箱里也能完整跑。唯一碰 win32 的是最后那条源码扫描，
-它只读文本、不调用任何 API。
+这些测试**不需要桌面会话**：``rules`` / ``layout`` / ``stage`` 都不导入 win32 / PIL，
+``LayoutSession`` 也只在方法内部才 import COM，所以沙箱里能完整跑。
+唯一碰文件系统的是还原保证那两条，用的是 ``tempfile`` 里的假 journal + 纯内存假桌面。
 """
 import ast
+import json
 import pathlib
 import random
+import tempfile
 import unittest
 
-from dib.games.fishing import pond, rules
+from dib.games.fishing import layout, rules, stage
+from dib.shell import LayoutSession, PendingRecovery
 
 ARENA = (0, 900, 1000, 1020)   # (left, top, right, bottom)
 
@@ -352,110 +355,442 @@ class StateMachineTests(unittest.TestCase):
         return round_
 
 
-class PondTests(unittest.TestCase):
-    def test_bottom_placement_prefers_the_work_area(self):
-        band = pond.water_band((0, 0, 1920, 1040))     # 已排除任务栏的工作区
-        self.assertEqual(band.placement, 'bottom')
-        self.assertEqual(band.bottom, 1040 - pond.BAND_INSET)
-        self.assertEqual(band.height, 120)
+def make_band(rows=2, columns=34):
+    """测试用的水带：1920 宽主屏底部，格距 56、上下各留 16。"""
+    height = rows * layout.CELL + 2 * layout.BAND_PAD
+    return layout.Band(0, 1044 - height, 1920, 1044, rows, columns)
 
-    def test_short_work_area_falls_back_to_a_side_band(self):
-        band = pond.water_band((0, 0, 1920, 300))
-        self.assertEqual(band.placement, 'right')
-        # 侧带内缩，避开贴边悬浮球/贴边工具条
-        self.assertEqual(band.right, 1920 - pond.FLOATING_BALL_GUARD)
 
-    def test_tiny_work_area_falls_back_to_the_top(self):
-        band = pond.water_band((0, 0, 200, 260))
-        self.assertEqual(band.placement, 'top')
-        self.assertLessEqual(band.bottom, 260)
+def make_items(count, base='f'):
+    return [{'id': f'{base}{index}', 'name': f'{base}{index}.txt',
+             'x': (index % 8) * 100, 'y': (index // 8) * 100}
+            for index in range(count)]
 
-    def test_impossible_work_area_is_rejected(self):
-        with self.assertRaises(RuntimeError):
-            pond.water_band((0, 0, 60, 60))
 
-    def test_water_height_is_clamped_into_the_legal_range(self):
-        self.assertEqual(pond.water_band((0, 0, 1920, 1040), height=500).height, 160)
-        self.assertEqual(pond.water_band((0, 0, 1920, 1040), height=10).height, 80)
+class LayoutTests(unittest.TestCase):
+    """水带行数、格心位置、装不下时的降级方向。"""
 
-    def test_build_pond_skips_unreadable_and_renaming_items(self):
-        band = pond.Band(0, 900, 1000, 1020)
-        items = [
-            {'id': 'a', 'name': '报告.zip'},
-            {'id': 'b', 'name': ''},          # 正在改名：没有名字就跳过
-            {'id': 'c', 'name': '微信.lnk'},
-        ]
-        rects = [(10, 10, 60, 90), (100, 10, 150, 90), None]   # 第三个读不到矩形
-        result = pond.build_pond(items, rects, band, random.Random(1))
+    def test_rows_follow_the_icon_count(self):
+        # 1920 宽、两侧各留 8 → 可用 1904，按 56 一格能放 34 列。
+        band = layout.plan_band((0, 0, 1920, 1044), 48)
+        self.assertEqual((band.rows, band.columns), (2, 34))
+        self.assertEqual(band.height, 2 * layout.CELL + 2 * layout.BAND_PAD)
+
+    def test_three_rows_are_used_when_two_are_not_enough(self):
+        band = layout.plan_band((0, 0, 1920, 1044), 100)
+        self.assertEqual(band.rows, 3)
+        self.assertEqual(band.height, 200)   # 3 × 56 + 32，和规格里的「约 200px」一致
+
+    def test_slots_are_centred_and_row_major(self):
+        band = make_band(rows=1, columns=4)
+        centers = layout.slots(band)
+        self.assertEqual(len(centers), 4)
+        first_row = [round(center[0]) for center in centers]
+        self.assertEqual(first_row[1] - first_row[0], layout.CELL)
+        # 整行居中：左右留白相等
+        self.assertAlmostEqual(first_row[0] - band.left, band.right - first_row[-1], delta=1)
+        self.assertTrue(all(band.top < center[1] < band.bottom for center in centers))
+
+    def test_capacity_overflow_keeps_the_rest_on_the_desktop(self):
+        band = make_band(rows=1, columns=3)
+        placed, overflow = layout.assign(make_items(5), band)
+        self.assertEqual(len(placed), 3)
+        self.assertEqual(len(overflow), 2)
+
+    def test_assign_follows_the_desktop_reading_order(self):
+        band = make_band(rows=1, columns=3)
+        items = [{'id': 'right', 'name': 'a', 'x': 500, 'y': 0},
+                 {'id': 'left', 'name': 'b', 'x': 10, 'y': 0},
+                 {'id': 'middle', 'name': 'c', 'x': 200, 'y': 0}]
+        placed, overflow = layout.assign(items, band)
+        self.assertEqual(overflow, [])
+        self.assertLess(placed['left'][0], placed['middle'][0])
+        self.assertLess(placed['middle'][0], placed['right'][0])
+
+    def test_too_small_work_area_is_rejected(self):
+        self.assertIsNone(layout.plan_band((0, 0, 40, 1044), 10))
+        # 高度不够：水带之外没有下坠空间
+        self.assertIsNone(layout.plan_band((0, 0, 1920, 120), 10))
+
+    def test_assigned_icons_sit_inside_the_band_body(self):
+        # assign 输出的是**左上角**，所以整块 48×48 的图标本体都要在水带里：
+        # 直接写格心的话最下一排会露出水带底边 4px，看起来就是「没进水里」。
+        band = make_band(rows=2, columns=34)
+        placed, overflow = layout.assign(make_items(48), band)
+        self.assertEqual(overflow, [])
+        for x, y in placed.values():
+            self.assertTrue(band.contains(x, y))
+            self.assertLessEqual(x + layout.ICON, band.right)
+            self.assertLessEqual(y + layout.ICON, band.bottom)
+
+    def test_fallback_band_only_exists_for_a_tiny_work_area(self):
+        # 正常工作区不劳 fallback 出手；远程会话那种极窄工作区才用得上。
+        self.assertIsNone(layout.fallback_band((0, 0, 60, 400)))
+        band = layout.fallback_band((0, 0, 800, 400))
+        self.assertIsNotNone(band)
+        self.assertEqual((band.rows, band.height), (1, layout.FALLBACK_HEIGHT))
+        self.assertTrue(band.contains(band.left + 1, band.top + 1))
+
+
+class StageTests(unittest.TestCase):
+    """图标动画状态机：能不能进水、能不能回原位、Tab 能不能一秒复位。"""
+
+    def build(self, count=3, degraded=False):
+        band = make_band(rows=1, columns=8)
+        return stage.build_stage(make_items(count), band, degraded=degraded,
+                                 rng=random.Random(7))
+
+    def test_nameless_icons_are_skipped(self):
+        band = make_band(rows=1, columns=8)
+        items = [{'id': 'a', 'name': 'x.zip', 'x': 0, 'y': 0},
+                 {'id': 'b', 'name': '', 'x': 100, 'y': 0}]
+        result = stage.build_stage(items, band, rng=random.Random(1))
         self.assertEqual([fish.identity for fish in result.fishes], ['a'])
-
-    def test_build_pond_needs_at_least_one_readable_icon(self):
-        band = pond.Band(0, 900, 1000, 1020)
         with self.assertRaises(RuntimeError):
-            pond.build_pond([{'id': 'a', 'name': ''}], [None], band, random.Random(1))
+            stage.build_stage([{'id': 'b', 'name': '', 'x': 0, 'y': 0}], band)
 
-    def test_fish_use_the_snapshot_extension_for_rarity(self):
-        band = pond.Band(0, 900, 1000, 1020)
-        items = [{'id': 'a', 'name': '备份.ZIP'}]
-        result = pond.build_pond(items, [(10, 10, 60, 90)], band, random.Random(1))
-        fish = result.fishes[0]
-        self.assertEqual(fish.extension, '.zip')
-        self.assertEqual(fish.rarity, 0.2)
-        self.assertEqual(fish.tier, rules.tier_of(0.2).name)
+    def test_enter_puts_every_icon_on_its_slot(self):
+        pool = self.build()
+        pool.enter(0.0)
+        positions = pool.positions()
+        for fish in pool.fishes:
+            self.assertAlmostEqual(positions[fish.identity][0], fish.slot_x, delta=0.001)
+            self.assertAlmostEqual(positions[fish.identity][1], fish.slot_y, delta=0.001)
 
-    def test_fish_stay_inside_the_band(self):
-        band = pond.Band(0, 900, 1000, 1020)
-        items = [{'id': str(index), 'name': f'f{index}.txt'} for index in range(30)]
-        rects = [(index * 10, 10, index * 10 + 40, 90) for index in range(30)]
-        result = pond.build_pond(items, rects, band, random.Random(3))
-        self.assertLessEqual(len(result.fishes), pond.MAX_FISH)
-        for now in (0.0, 0.7, 3.1):
-            result.update(now)
-            for fish in result.fishes:
-                self.assertTrue(band.left <= fish.x <= band.right, fish)
-                self.assertTrue(band.top <= fish.y <= band.bottom, fish)
+    def test_float_stays_close_to_the_slot(self):
+        pool = self.build()
+        pool.enter(0.0)
+        for now in (0.0, 0.4, 1.3, 2.7):
+            pool.update(now)
+            for fish in pool.fishes:
+                self.assertLessEqual(abs(fish.y - fish.slot_y), fish.amplitude + 1e-6)
+                self.assertLessEqual(abs(fish.x - fish.slot_x), stage.SIDE_JITTER + 1e-6)
 
-    def test_fish_at_finds_and_take_removes(self):
-        band = pond.Band(0, 900, 1000, 1020)
-        items = [{'id': 'a', 'name': '报告.zip'}]
-        result = pond.build_pond(items, [(10, 10, 60, 90)], band, random.Random(1))
-        fish = result.fishes[0]
-        self.assertIs(result.fish_at(fish.x, fish.y, pad=4), fish)
-        self.assertIsNone(result.fish_at(fish.x + 500, fish.y, pad=4))
-        result.take(fish.identity)
-        self.assertEqual(result.fishes, [])
+    def test_catch_drags_the_icon_to_the_hook(self):
+        pool = self.build()
+        pool.enter(0.0)
+        fish = pool.fishes[0]
+        hook = (700.0, 980.0)
+        pool.catch(fish.identity, 0.0)
+        pool.update(stage.HOOK_SECONDS, hook)
+        self.assertAlmostEqual(fish.x, hook[0], delta=0.5)
+        self.assertAlmostEqual(fish.y, hook[1], delta=0.5)
 
-    def test_fish_motion_is_bounded_by_the_amplitude(self):
-        band = pond.Band(0, 900, 1000, 1020)
-        items = [{'id': 'a', 'name': '报告.zip'}]
-        result = pond.build_pond(items, [(10, 10, 60, 90)], band, random.Random(1))
-        fish = result.fishes[0]
-        for now in (0.0, 1.0, 2.0, 3.0):
-            result.update(now)
-            self.assertLessEqual(abs(fish.y - fish.home_y), fish.amplitude + 1e-6)
+    def test_landed_icon_goes_back_to_its_snapshot_position(self):
+        pool = self.build()
+        pool.enter(0.0)
+        fish = pool.fishes[0]
+        home = (fish.home_x, fish.home_y)
+        pool.catch(fish.identity, 0.0)
+        pool.update(stage.HOOK_SECONDS, (700.0, 980.0))
+        pool.land(fish.identity, 0.4, (700.0, 980.0))
+        pool.send_home(fish.identity, 1.4)
+        pool.update(1.4 + stage.HOME_SECONDS + 0.01)
+        self.assertEqual(fish.state, stage.GONE)
+        self.assertAlmostEqual(fish.x, home[0], delta=0.001)
+        self.assertAlmostEqual(fish.y, home[1], delta=0.001)
+        self.assertNotIn(fish.identity, pool.positions())
+
+    def test_released_icon_shakes_then_returns_to_its_slot(self):
+        pool = self.build()
+        pool.enter(0.0)
+        fish = pool.fishes[0]
+        pool.catch(fish.identity, 0.0)
+        pool.update(stage.HOOK_SECONDS, (700.0, 980.0))
+        pool.release(fish.identity, 0.5)
+        self.assertEqual(fish.state, stage.SHAKE)
+        # 取抖动波形的 1/12 周期：sin(3π) 恰好过零，选那个点测不出抖动
+        pool.update(0.5 + stage.SHAKE_SECONDS * 0.0833)
+        self.assertGreater(abs(fish.x - fish.slot_x), 1.0)
+        pool.update(0.5 + stage.SHAKE_SECONDS + 0.01)
+        self.assertEqual(fish.state, stage.FLOAT)
+
+    def test_suspend_snaps_every_icon_home(self):
+        pool = self.build()
+        pool.enter(0.0)
+        pool.update(1.0)
+        pool.suspended = True
+        positions = pool.update(1.1)
+        for fish in pool.fishes:
+            self.assertAlmostEqual(positions[fish.identity][0], fish.home_x, delta=0.001)
+            self.assertAlmostEqual(positions[fish.identity][1], fish.home_y, delta=0.001)
+        pool.suspended = False
+        pool.update(1.2)
+        # 恢复后重新回到「格心附近浮动」，而不是留在原位
+        fish = pool.fishes[0]
+        self.assertLessEqual(abs(fish.y - fish.slot_y), fish.amplitude + 1e-6)
+
+    def test_suspend_never_moves_an_icon_that_already_went_home(self):
+        pool = self.build()
+        pool.enter(0.0)
+        fish = pool.fishes[0]
+        pool.send_home(fish.identity, 0.0)
+        pool.update(stage.HOME_SECONDS + 0.01)
+        self.assertEqual(fish.state, stage.GONE)
+        pool.suspended = True
+        pool.update(2.0)
+        self.assertEqual(fish.state, stage.GONE)
+
+    def test_end_of_round_sends_everything_home(self):
+        pool = self.build(4)
+        pool.enter(0.0)
+        pool.send_home_all(0.0)
+        positions = pool.update(stage.EXIT_SECONDS + 0.01)
+        self.assertEqual(positions, {})
+        self.assertTrue(pool.settled)
+        for fish in pool.fishes:
+            self.assertEqual(fish.state, stage.GONE)
+
+    def test_degraded_stage_never_asks_to_write(self):
+        pool = self.build(count=3, degraded=True)
+        pool.enter(0.0)
+        self.assertEqual(pool.update(0.0), {})
+        self.assertEqual(pool.positions(), {})
+        pool.catch(pool.fishes[0].identity, 0.0)
+        self.assertEqual(pool.update(0.2, (10.0, 10.0)), {})
+
+    def test_fish_at_uses_the_current_position(self):
+        pool = self.build()
+        pool.enter(0.0)
+        fish = pool.fishes[0]
+        pool.update(0.0)
+        # 命中判定以图标**本体中心**为准（x/y 是左上角）：玩家瞄准看到的那块图标。
+        center = (fish.x + fish.size / 2, fish.y + fish.size / 2)
+        self.assertIs(pool.fish_at(center[0], center[1], pad=4), fish)
+        self.assertIsNone(pool.fish_at(center[0] + 400, center[1], pad=4))
+        pool.catch(fish.identity, 0.0)
+        pool.update(0.2)
+        # 已经飞到钩子上的那条不再算「水里的鱼」
+        self.assertIsNone(pool.fish_at(fish.slot_x, fish.slot_y, pad=4))
 
 
-class ZeroWriteRedLineTests(unittest.TestCase):
-    """钓鱼是全集唯一零位移的玩法：代码里不许出现任何写坐标的调用。
+class FakeDesktop:
+    """纯内存桌面：只实现 ``LayoutSession`` 用到的那几个接口，一个 COM 都不碰。
 
-    用 AST 找**真实的方法调用**（而不是字符串搜索），这样注释和文档里
-    提到 ``ShellDesktop.move`` 不会被误判，而真的写调用一个都跑不掉。
-    （正因如此，规则层把「拖动指针」那件事叫 ``drag`` 而不是 ``move``：
-    这个名字留给桌面写坐标，谁想写就得先让这条测试变红。）
+    它的价值在于能把「搬走 → 还原」两次真实写坐标都记下来（``calls``），
+    于是可以断言「确实搬出去几百像素」而不是「什么都没发生也照样通过」。
     """
 
-    FORBIDDEN = frozenset({'move', 'set_flags', 'apply', 'SelectAndPositionItems'})
+    def __init__(self, count=45, flags=0x00200000, geometry=(0, 0, 1920, 1080, 1)):
+        self.flags = flags
+        self.geometry = tuple(geometry)
+        self.order = [f'C:/演示/图标{index:02d}.txt' for index in range(count)]
+        # 模仿真实桌面：10 列网格，左上角起，行距 96。
+        self.positions = {identity: (100 + (index % 10) * 96, 40 + (index // 10) * 96)
+                          for index, identity in enumerate(self.order)}
+        self.calls = []
 
-    def test_no_icon_writing_calls_anywhere_in_the_package(self):
-        package = pathlib.Path(rules.__file__).parent
-        files = sorted(package.glob('*.py'))
+    def items(self):
+        return [{'id': identity, 'x': self.positions[identity][0], 'y': self.positions[identity][1]}
+                for identity in self.order]
+
+    def get_flags(self):
+        return self.flags
+
+    def set_flags(self, mask, value):
+        self.flags = (self.flags & ~mask) | (value & mask)
+
+    def get_geometry(self):
+        return self.geometry
+
+    def move(self, positions):
+        self.calls.append(dict(positions))
+        for identity, point in positions.items():
+            self.positions[identity] = (int(point[0]), int(point[1]))
+
+
+class RestoreGuaranteeTests(unittest.TestCase):
+    """C 方案的**唯一**安全保证：搬得再远，``restore()`` 也要逐字还原。
+
+    ``place()`` 取消了 ``apply()`` 那道 ``-4 ≤ dx ≤ 4`` 的位移安全区，所以
+    「位移不会太大」这个前提已经不存在了，剩下的只有这一条：还原一定成功、
+    一定精确。这里用纯内存假桌面把这条保证钉死 —— 它不依赖有没有真实桌面。
+    """
+
+    COUNT = 45
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.journal = pathlib.Path(directory.name) / 'layout.json'
+
+    def move_into_the_band(self):
+        """开局：快照 45 个图标 → 一次 place 全部搬进底部水带。"""
+        self.desktop = FakeDesktop(self.COUNT)
+        self.before = self.desktop.items()
+        session = LayoutSession(self.desktop, self.journal)
+        items = session.begin(overlay_only=False)
+        band = layout.plan_band((0, 0, 1920, 1080), self.COUNT)
+        placed, overflow = layout.assign(
+            [dict(item, name=f'图标{index}.txt') for index, item in enumerate(items)], band)
+        self.assertEqual(overflow, [])
+        session.place(placed)
+        return session, band
+
+    def test_a_full_band_of_icons_restores_byte_for_byte(self):
+        session, band = self.move_into_the_band()
+        # 前提：真的搬进去几百像素、而且整块图标都落在水带里。
+        for item in self.before:
+            x, y = self.desktop.positions[item['id']]
+            self.assertTrue(band.contains(x, y), f'{item["id"]} 没进水带')
+            self.assertGreater(abs(y - item['y']), 100, '位移太小，这条测试就没意义了')
+            self.assertLessEqual(y + layout.ICON, band.bottom)
+
+        result = session.restore()
+
+        self.assertEqual(result, {'success': True, 'restored': self.COUNT, 'missing': 0})
+        self.assertEqual(self.desktop.items(), self.before)   # 坐标与顺序逐项相同
+        self.assertEqual(self.desktop.flags, 0x00200000)      # 排列设置也还回去了
+        journal = json.loads(self.journal.read_text(encoding='utf-8'))
+        self.assertFalse(journal['active'])
+
+    def test_the_restore_call_really_carried_every_icon_home(self):
+        session, _band = self.move_into_the_band()
+        session.restore()
+        last = self.desktop.calls[-1]
+        self.assertEqual(set(last), {item['id'] for item in self.before})
+        self.assertEqual(last, {item['id']: (item['x'], item['y']) for item in self.before})
+
+    def test_a_second_restore_is_a_no_op(self):
+        session, _band = self.move_into_the_band()
+        session.restore()
+        writes = len(self.desktop.calls)
+        self.assertEqual(session.restore(), {'success': True, 'restored': 0, 'missing': 0})
+        self.assertEqual(len(self.desktop.calls), writes)
+
+    def test_a_resolution_change_mid_round_keeps_the_snapshot(self):
+        """搬到一半分辨率变了：既不误标「已还原」，也不丢快照。"""
+        session, band = self.move_into_the_band()
+        desktop = self.desktop
+        desktop.geometry = (0, 0, 1280, 720, 1)      # 玩家把显示器拔了 / 改了缩放
+        nudged = {identity: (x, y - 24) for identity, (x, y) in desktop.positions.items()}
+
+        with self.assertRaises(PendingRecovery):
+            session.place(nudged)
+        with self.assertRaises(PendingRecovery):
+            session.restore()
+
+        journal = json.loads(self.journal.read_text(encoding='utf-8'))
+        self.assertTrue(journal['active'], '快照被误标成已还原，玩家就再也回不去了')
+        self.assertNotIn('restored_at', journal)
+        self.assertEqual(journal['items'], self.before)
+        self.assertTrue(session.snapshot['active'])
+        self.assertEqual(len(session.last), self.COUNT)
+
+    def test_unknown_identities_are_ignored(self):
+        """桌面上新出现的东西（新建文件、插U盘）不在快照里，绝不能被写坐标。"""
+        session, _band = self.move_into_the_band()
+        writes = len(self.desktop.calls)
+        self.assertEqual(session.place({'C:/后来才有的东西.txt': (10, 10)}), 0)
+        self.assertEqual(len(self.desktop.calls), writes)
+
+
+WRITER_FILE = '__init__.py'
+# 绕过 journal 直接写桌面的入口。名字写在这里就等于宣告：写坏了没人还原得回来。
+JOURNAL_BREAKERS = frozenset({'move', 'set_flags', 'SelectAndPositionItems'})
+# 唯一合法的写坐标通道，且只许出现在主线程那个落盘文件里。
+WRITE_METHODS = frozenset({'place', 'apply'})
+
+
+def _dotted(node):
+    """把 ``self.session.place`` 这种链还原成字符串 ``'self.session'``。"""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        inner = _dotted(node.value)
+        return f'{inner}.{node.attr}' if inner else node.attr
+    return ''
+
+
+def called_methods(source, filename='<memory>'):
+    """源码里**真实发生**的 ``(方法名, 接收者)``；注释和字符串里提到名字不算。"""
+    tree = ast.parse(source, filename=filename)
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            found.append((node.func.attr, _dotted(node.func.value)))
+    return found
+
+
+def violations(source, filename):
+    """返回违反「写坐标只能走 LayoutSession」的调用清单。
+
+    规则只有两条，但要一起守：
+
+    1. ``move`` / ``set_flags`` / ``SelectAndPositionItems`` **一次都不许出现** ——
+       它们绕过 journal，写坏了没人还原得回来（``ShellDesktop`` 和
+       ``session.backend`` 都是这条路，所以按方法名封，不按接收者封）；
+    2. ``place`` / ``apply`` 只许在 ``__init__.py`` 里、且接收者必须是 session
+       （``self.session.place(...)``）—— 绘制层、动画层、runner 都不许自己动手。
+
+    加 ``place`` 进白名单的同时必须让守卫认识它，否则「零写坐标」时代的漏网
+    会原封不动地活到 C 方案里。
+    """
+    found = []
+    for name, receiver in called_methods(source, filename):
+        if name in JOURNAL_BREAKERS:
+            found.append((name, receiver))
+        elif name in WRITE_METHODS and (filename != WRITER_FILE
+                                        or not receiver.endswith('session')):
+            found.append((name, receiver))
+    return found
+
+
+class WriteChannelRedLineTests(unittest.TestCase):
+    """C 方案的红线：搬图标可以，但写坐标只能走 ``LayoutSession`` 这一条路。"""
+
+    def package(self):
+        return pathlib.Path(rules.__file__).parent
+
+    def test_nothing_talks_to_the_desktop_behind_the_journal(self):
+        files = sorted(self.package().glob('*.py'))
         self.assertGreaterEqual(len(files), 5)
         for path in files:
-            tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
-            called = {node.func.attr for node in ast.walk(tree)
-                      if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)}
             with self.subTest(file=path.name):
-                self.assertEqual(called & self.FORBIDDEN, set())
+                self.assertEqual(violations(path.read_text(encoding='utf-8'), path.name), [])
+
+    def test_only_the_host_module_writes_positions(self):
+        writer = self.package() / WRITER_FILE
+        self.assertTrue(writer.exists())
+        writers = [path.name for path in sorted(self.package().glob('*.py'))
+                   if any(name in WRITE_METHODS
+                          for name, _receiver in called_methods(
+                              path.read_text(encoding='utf-8'), path.name))]
+        self.assertEqual(writers, [WRITER_FILE],
+                         '写坐标的落盘点只能有一个，多一个就多一份「谁在写」的账')
+
+    def test_the_guard_actually_catches_a_bypass(self):
+        """正控：守卫必须在**该报错的时候报错**，否则它只是一段装饰。
+
+        这条测试是程远指出来的洞的补丁 —— 新入口叫 ``place``，旧的 AST 守卫
+        只认识 ``move``，所以加完 ``place`` 之后必须先证明它真的会被抓到。
+        """
+        must_fail = {
+            'shell.move 直连': ('desktop.move(positions)', 'stage.py'),
+            'backend.move 绕过 journal': ('self.session.backend.move(positions)', 'overlay.py'),
+            'set_flags 改排列': ('self.desktop.set_flags(0x5, 0)', 'runner.py'),
+            '绘制层自己写坐标': ('self.session.place(positions)', 'overlay.py'),
+            'runner 自己写坐标': ('session.place(positions)', 'runner.py'),
+            '落盘点写到了别的对象上': ('self.overlay.place(positions)', WRITER_FILE),
+            'apply 跑到包外': ('session.apply(offsets)', 'stage.py'),
+        }
+        for label, (source, filename) in must_fail.items():
+            with self.subTest(case=label):
+                self.assertNotEqual(violations(source, filename), [],
+                                    f'{label} 应该被守卫抓到')
+
+    def test_the_guard_leaves_the_legal_path_alone(self):
+        allowed = {
+            '主线程落盘': ('self.session.place(positions)', WRITER_FILE),
+            '主线程小位移': ('self.session.apply(offsets)', WRITER_FILE),
+            '只读接口': ('desktop.items()', 'overlay.py'),
+            '注释里提到名字不算': ('# 这里绝对不能 deskto' + 'p.move(...)', 'stage.py'),
+            '字符串里提到名字不算': ('MESSAGE = "不要调用 move()"', 'rules.py'),
+        }
+        for label, (source, filename) in allowed.items():
+            with self.subTest(case=label):
+                self.assertEqual(violations(source, filename), [],
+                                 f'{label} 被误判成违规')
 
 
 if __name__ == '__main__':

@@ -1,13 +1,17 @@
-"""钓鱼玩法的 60fps 线程：驱动水带重绘、轮询鼠标、把状态搬给 Tk 工具条。
+"""钓鱼玩法的 30fps 线程：驱动水带重绘、轮询鼠标、把「图标该在哪」交给主线程。
 
 结构照抄 :mod:`dib.runner`（台球）—— 独立成一个新文件，**不改原 runner.py**，
 因为台球那份与 ``BilliardsMotion`` 强耦合，硬抽接口只会弄坏已经能跑的台球。
 
-与台球的差异只有两点：
+C 方案带来的两处关键差异：
 
-* 没有 ``show_request`` 的 journal 参数：钓鱼不隐藏图标列表，所以不需要往 journal 里
-  写 ``hidden_listview``；
-* 发布给 Tk 的是字典快照（``view``），不是台球的不可变 ``Table.snapshot``。
+1. **帧率 30fps**（不是台球的 60）。每帧要把全部图标位置写回 Shell，
+   30fps × 48 个图标 = 1440 次/秒，已经比台球（45 球 × 60fps = 2700 次/秒）轻；
+   再往上加只会让 Explorer 和显卡一起白烧。
+2. **写坐标不在本线程做**。``ShellDesktop`` / ``LayoutSession`` 的 COM 对象是在
+   Tk 主线程里创建的（STA），跨线程调用同一个接口指针是未定义行为。所以本线程只算，
+   把最新一帧坐标放进单槽缓冲（``take_positions``），由主线程每 16ms 取走并调
+   ``LayoutSession.place``。单槽 = 天然合并中间帧，主线程慢一点也只是掉帧，不会积压。
 """
 from __future__ import annotations
 
@@ -21,7 +25,7 @@ from ... import config
 from ...diag import log as diag_log
 from ...display import dpi_context
 
-FRAME_SECONDS = 1 / 60
+FRAME_SECONDS = 1 / 30
 
 
 class FishingRunner:
@@ -37,6 +41,8 @@ class FishingRunner:
         self.lock = threading.Lock()
         self.latest = None
         self.events = deque()
+        # 单槽：只保留「最新一帧要写的位置」，主线程取走即清空。
+        self.pending_positions = None
         self.thread = threading.Thread(target=self._run, name=f'{config.INTERNAL_NAME}Fishing', daemon=True)
 
     def start(self):
@@ -45,9 +51,9 @@ class FishingRunner:
     def stop(self):
         """尽力停掉动画线程；停不下来只记日志，**绝不把退出流程卡死**。
 
-        钓鱼是 ``overlay_only`` 会话：整局一个坐标都没写过，所以「线程还在跑」
-        不会让桌面变脏。反过来，为它抛异常会把 ``close()`` 顶回去，玩家就退不出去
-        （架构文档 7.6 的 P2）。线程本身是 daemon，进程结束时会一起走。
+        C 方案下本线程只算坐标、不写坐标，真正落盘在主线程的 ``place`` 里，
+        所以「线程还在跑」不会让桌面变脏。线程本身是 daemon，进程结束时会一起走。
+        反过来，为它抛异常会把 ``close()`` 顶回去，玩家就退不出去（架构文档 7.6 的 P2）。
         """
         self.stopping.set()
         self.thread.join(5)
@@ -56,6 +62,13 @@ class FishingRunner:
 
     def request_show(self):
         self.show_requested = True
+
+    def take_positions(self):
+        """取走最新一帧坐标（取走即清空，主线程据此调 ``LayoutSession.place``）。"""
+        with self.lock:
+            positions = self.pending_positions
+            self.pending_positions = None
+            return positions
 
     def publish_snapshot(self, view):
         """普通帧只保留最新一份，状态切换 / 钓到 / 结束时额外留一份，避免工具条丢事件。"""
@@ -93,7 +106,10 @@ class FishingRunner:
                         self.shown.set()
                         last = now
                 if self.shown.is_set():
-                    self.overlay.draw(now, min(0.05, now - last))
+                    positions = self.overlay.draw(now, min(0.05, now - last))
+                    with self.lock:
+                        # 合并：主线程没来得及取的上一帧直接丢掉，宁可掉帧不积压。
+                        self.pending_positions = positions or None
                     self.publish_snapshot(self.overlay.snapshot(now))
                 last = now
                 win32gui.PumpWaitingMessages()

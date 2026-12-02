@@ -263,8 +263,8 @@ class FishingRound:
     """一局钓鱼的全部状态。纯内存，可测；外部只需要喂时间和鼠标事件。
 
     ``arena`` 是水带矩形 ``(left, top, right, bottom)``（调用方坐标系）。
-    鱼的几何在 :mod:`dib.games.fishing.pond` 里算，这里只接受一个 dict，
-    因此规则层不认识 pond，也不会反向依赖绘制代码。
+    鱼的几何在 :mod:`dib.games.fishing.stage` 里算，这里只接受一个 dict，
+    因此规则层不认识 stage，也不会反向依赖绘制代码。
     """
 
     def __init__(self, arena, settings=SETTINGS, rng=None):
@@ -302,6 +302,7 @@ class FishingRound:
         self.highlight = None          # 钓到的那条鱼 + until，只用于画 1 秒高亮
         self.message = ''
         self.message_until = 0.0
+        self.paused_at = None          # Tab 暂停：非 None 时一切时间冻结
 
     # -- 生命周期 ---------------------------------------------------------
     def start(self, now):
@@ -377,9 +378,45 @@ class FishingRound:
         self._say('抛竿', now, 0.8)
         return ('cast',)
 
+    # -- 暂停 / 恢复（Tab） ------------------------------------------------
+    def pause(self, now):
+        """冻结一切计时。Tab 把桌面还给你时调用，回来还能接着钓。"""
+        if self.paused_at is not None or self.state == CLOSED:
+            return
+        self.paused_at = now
+        self.last_now = now
+
+    def resume(self, now):
+        """恢复：把所有**绝对时间**整体平移暂停时长，剩余时间一秒不少。
+
+        蓄力、下沉、挣扎窗口、单局截止、高亮、提示，全部按绝对时刻计算，
+        所以只要统一平移，就不需要在下沉到一半时记住「沉了多少」。
+        """
+        if self.paused_at is None:
+            return
+        shift = max(0.0, now - self.paused_at)
+        self.paused_at = None
+        if self.started is not None:
+            self.started += shift
+        if self.ends_at is not None:
+            self.ends_at += shift
+        if self.charge_started is not None:
+            self.charge_started += shift
+        if self.bottom_wait_until is not None:
+            self.bottom_wait_until += shift
+        self.windows = [(opened + shift, closing + shift) for opened, closing in self.windows]
+        if self.highlight is not None:
+            self.highlight['until'] = self.highlight.get('until', 0.0) + shift
+        self.message_until += shift
+        self.last_now = now
+
     # -- 每帧推进 ---------------------------------------------------------
     def update(self, now):
         """推进时间：蓄力进度、钩子下沉、挣扎窗口过期、单局计时。"""
+        if self.paused_at is not None:
+            # 暂停期间不接受时间推进：光标还能动，但钩子、计时、窗口一概不动。
+            self.last_now = now
+            return ()
         previous = self.last_now if self.last_now is not None else now
         # 不夹 dt：卡顿/锁屏回来后钩子该直接沉到底，而不是慢慢补帧。
         dt = max(0.0, now - previous)

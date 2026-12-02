@@ -1,20 +1,17 @@
-"""钓鱼玩法的分层窗口：水面、鱼影、浮标（钩子）、力度弧与「钓到」高亮。
+"""钓鱼玩法的分层窗口：水面、浮标（钩子）、挣扎圈与水面 HUD。
 
-与 :mod:`dib.overlay`（台球）的关键区别 —— **本文件永不隐藏桌面图标列表**：
+**C 方案（v2）的红线变了，读这段之前先记住这条**：以前是「一个坐标都不写」，
+现在是「写了必须百分之百还原」。真实图标会被搬进底部水带当鱼（搬动由
+:mod:`dib.games.fishing.stage` 算、由 ``LayoutSession.place`` 落盘），
+本文件只负责**画**：水面、钩子、力度、挣扎圈、钓中高亮、提示文字。
 
-* 台球把真实图标换成球，所以它 ``ShowWindow(listview, SW_HIDE)`` 再自己画一遍；
-* 钓鱼的鱼影只是图标在水里的倒影，**真图标必须一直可见、位置一直不动**，
-  所以我们只在图标层上面叠几个半透明分层窗口。
+三个仍然必须守住的设计：
 
-因此本文件（以及整个 ``dib/games/fishing`` 包）**一行写坐标的调用都没有**：
-``ShellDesktop.move`` / ``ShellDesktop.set_flags`` / ``LayoutSession.apply``
-一次都不出现，``tests/test_fishing_rules.py`` 里有一条源码扫描测试守着这件事。
-这是这款玩法存在的理由，后面谁想「顺手把图标对齐一下」，请先看这条注释。
-
-另一处必须保持的设计：水带窗口**故意不加 ``WS_EX_TRANSPARENT``**，自己接管鼠标
-（见 :meth:`FishingOverlay._message`）。如果让点击穿透到桌面，玩家「按住拖动蓄力」
-就会变成真的拖动桌面图标 —— 那不是本模块写坐标，但同样是「动了图标」，
-与被禁止的行为只差一个责任人。水带就那一小条，挡住它是可以接受的代价。
+* 水带窗口**故意不加** ``WS_EX_TRANSPARENT``，自己接管鼠标。否则玩家「按住拖动蓄力」
+  会变成真的拖动桌面图标 —— 那不是本模块写坐标，但玩家看到的结果一样糟；
+* ``draw()`` 每帧把「图标该在哪」交给 runner 去写，绘制与写坐标分在不同线程/不同层，
+  这样动画掉帧不会影响坐标正确性；
+* 本文件不认识 ``LayoutSession``，也就不可能偷偷绕过它去动图标。
 """
 from __future__ import annotations
 
@@ -26,13 +23,14 @@ import comtypes
 import win32api
 import win32con
 import win32gui
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFont
 
 from ... import config, diag
 from ...display import monitors
-from ...overlay import LayerSurface, artwork, desktop_listview, item_rects, listview_count, map_rect
-from . import pond as pond_module
+from ...overlay import LayerSurface, desktop_listview, listview_count, map_rect
+from . import layout as layout_module
 from . import rules
+from . import stage as stage_module
 
 WS_EX_LAYERED = 0x80000
 WS_EX_TRANSPARENT = 0x20
@@ -40,15 +38,13 @@ WS_EX_NOACTIVATE = 0x08000000
 SM_SWAPBUTTON = 23
 # 类名带产品内部名，跟随后续改名（不要写死旧产品名）。
 LAYER_CLASS = f'{config.INTERNAL_NAME}FishingOverlay'
-LAYER_ORDER = ('water', 'life', 'power', 'spark')
+LAYER_ORDER = ('water', 'life', 'power')
 
 HOOK_RADIUS = 7
-SPARK_PAD = 10
-RECT_BATCH = 64
 
 # 极简扁平配色：纯色块 + 几何形状，没有渐变、没有贴图。
-WATER_BODY = (10, 38, 58, 202)
-WATER_SURFACE = (22, 68, 100, 214)
+WATER_BODY = (10, 38, 58, 132)
+WATER_SURFACE = (22, 68, 100, 168)
 WATER_LINE = (128, 214, 255, 170)
 BUBBLE = (150, 205, 235, 60)
 LINE_COLOR = (200, 235, 255, 150)
@@ -77,25 +73,53 @@ def _load_font(size):
 def _shift_band(band, origin):
     """屏幕坐标的水带 → 桌面父窗口客户区坐标（分层子窗口按客户区定位）。"""
     dx, dy = -int(origin[0]), -int(origin[1])
-    return pond_module.Band(band.left + dx, band.top + dy, band.right + dx, band.bottom + dy,
-                            band.placement)
+    return layout_module.Band(band.left + dx, band.top + dy, band.right + dx, band.bottom + dy,
+                              band.rows, band.columns)
+
+
+def plan_water(desktop, count):
+    """在主屏底部规划水带；返回 ``(band, degraded_reason)``。
+
+    ``degraded_reason`` 非空 = 这一局必须降级成影子模式（图标一个都不动）：
+
+    * ``'small'`` —— 工作区太小，一行图标都排不下（远程会话/极大缩放的常见情况）。
+      这时仍然给一条窄水带，让水面、钩子和 HUD 有落脚处，玩家还能玩「原地不动的鱼」；
+    * 自动排列（``ARRANGE_MASK``）由调用方判断后自己传 ``degraded=True`` 进来，
+      不在这里读 flags —— 这个函数是给「还没 begin() 之前」用的，那时读 flags
+      会和 ``LayoutSession.begin()`` 的关排列时序搅在一起。
+
+    ``desktop`` 只用来取坐标上下文的一致来源，本函数自己读显示器布局。
+    """
+    primary = next((monitor for monitor in monitors() if monitor[4]), None)
+    if primary is None:
+        raise RuntimeError('没有找到主显示器，钓鱼只在主屏展开水带。')
+    band = layout_module.plan_band(primary[2], count)
+    if band is not None:
+        return band, ''
+    band = layout_module.fallback_band(primary[2])
+    if band is None:
+        raise RuntimeError('主屏可用空间太小，连一条水带都放不下。'
+                           '请调高分辨率或减少缩放后再试。')
+    diag.log(f'fishing: 主屏工作区 {primary[2]} 装不下 {count} 个图标，降级成影子模式')
+    return band, 'small'
 
 
 class FishingOverlay:
     """拥有水带窗口与一局的全部可绘制状态。"""
 
-    def __init__(self, desktop, items):
+    def __init__(self, desktop, items, degraded=False):
         self.desktop = desktop
         self.windows = {}
         self.surfaces = {}
-        self.sprites = {}
         self.water_background = None
         self.visible = False
         self.input_suspended = False
         self.input_events = queue.SimpleQueue()
         self.monitor_checked = 0.0
         self.hooked_identity = None
-        self.spark_key = None
+        self.highlight_identity = None
+        self.highlight_until = 0.0
+        self.release_sent = False
         self.power_key = None
         # 交换鼠标键时，玩家的「左键」是物理右键，消息也要跟着换。
         swapped = bool(win32api.GetSystemMetrics(SM_SWAPBUTTON))
@@ -112,16 +136,21 @@ class FishingOverlay:
         self.list_origin = win32gui.ClientToScreen(self.listview, (0, 0))
         # 主屏可见性是硬前提：图标被隐藏时水带下面什么都没有，不如直接给出提示。
         if not win32gui.IsWindowVisible(self.listview):
-            raise RuntimeError('桌面图标当前已隐藏，钓鱼需要图标可见才能画鱼影。'
+            raise RuntimeError('桌面图标当前已隐藏，钓鱼需要图标可见才能把它们搬进水里。'
                                '请先在桌面右键菜单里勾选「查看 → 显示桌面图标」。')
-        band_screen = pond_module.water_band(primary[2], rules.SETTINGS.water_height)
+        band_screen, reason = plan_water(desktop, len(items))
+        # 装不下 → 影子模式：这一局绝不写坐标，鱼就是原地不动的那些图标。
+        degraded = bool(degraded or reason)
+        self.degraded_reason = reason
+        self.band_screen = band_screen
         self.band = _shift_band(band_screen, self.parent_origin)
         self.clip_bounds = map_rect(primary[1], (0, 0), self.parent_origin)
-        if self.band.width < 80 or self.band.height < 40:
+        if self.band.width < 80 or self.band.height < 32:
             raise RuntimeError('主屏可用空间不足，水带放不下。请调整任务栏或缩放后重试。')
-        rects = self.read_icon_rects(len(items))
-        # 名字在快照阶段就已经填好（app 里 begin() 之后立刻取），这里只读快照。
-        self.pond = pond_module.build_pond(items, rects, self.band)
+        # 快照里的 x/y 是**屏幕坐标**，也是所有动画的唯一参照系；
+        # 绘制时再换算到客户区，避免两套坐标系各自记一套。
+        self.stage = stage_module.build_stage(items, band_screen, degraded=degraded)
+        self.degraded = degraded
         self.round = rules.FishingRound(self.band.as_tuple(), rules.SETTINGS, random.Random())
         self.pad = max(8, round(12 * self.dpi / 96))
         self.font = _load_font(max(11, round(12 * self.dpi / 96)))
@@ -129,9 +158,12 @@ class FishingOverlay:
         self.surface_height = max(16, min(30, self.band.height // 5))
         self.bubbles = self.make_bubbles()
         self.register_class()
-        diag.log(f'fishing: band={self.band.as_tuple()} placement={self.band.placement} '
-                 f'fish={len(self.pond.fishes)} listview_items={listview_count(self.listview)} '
+        diag.log(f'fishing: band={self.band_screen.as_tuple()} rows={band_screen.rows} '
+                 f'columns={band_screen.columns} capacity={band_screen.capacity} '
+                 f'fish={len(self.stage.fishes)} overflow={len(self.stage.overflow)} '
+                 f'degraded={self.degraded} listview_items={listview_count(self.listview)} '
                  f'dpi={self.dpi} monitor={primary[1]} work={primary[2]}')
+
 
     # -- 准备 --------------------------------------------------------------
     def register_class(self):
@@ -165,25 +197,6 @@ class FishingOverlay:
             return 0
         return win32gui.DefWindowProc(hwnd, message, wparam, lparam)
 
-    def read_icon_rects(self, count):
-        """读出每个图标的屏幕矩形，并换算到父窗口客户区坐标。
-
-        这是本局**唯一一次**读图标位置；之后整局都不再读，更不会写。
-        读不到的条目返回 ``None``（第三方桌面管理软件常见），由钓场跳过。
-        """
-        indexes = list(range(count))
-        rows = []
-        for start in range(0, len(indexes), RECT_BATCH):
-            rows.extend(item_rects(self.listview, indexes[start:start + RECT_BATCH]))
-        diag.log(f'fishing icon bounds: requested={count} returned={len(rows)}')
-        result = []
-        for row in rows:
-            if row is None:
-                result.append(None)
-            else:
-                result.append(map_rect(row[0], self.list_origin, self.parent_origin))
-        return result
-
     def make_bubbles(self):
         """气泡位置用固定种子生成：每帧一致，不抖动也不需要重画。"""
         generator = random.Random(0x46697368)
@@ -198,51 +211,15 @@ class FishingOverlay:
         return bubbles
 
     def prepare(self):
-        """在工作线程里取图标缩略图并预先画好静态水面（不在 Tk 线程里跑）。"""
+        """在工作线程里预先画好静态水面（不在 Tk 线程里跑）。
+
+        C 方案不再需要图标缩略图：鱼就是真实图标本身，水带只画「水」。
+        """
         comtypes.CoInitialize()
         try:
-            for fish in self.pond.fishes:
-                self.sprites[fish.identity] = self.fish_sprite(fish)
             self.water_background = self.water_art()
         finally:
             comtypes.CoUninitialize()
-
-    def fish_sprite(self, fish):
-        """图标缩略图压成「水下的影子」；取不到缩略图就退化成几何色块。
-
-        水里是深蓝色，纯压暗的剪影会糊成一片，所以调亮 + 加一层浅色描边，
-        保证在任何壁纸下都能一眼看出「这里有条鱼」。
-        """
-        try:
-            picture = artwork(fish.identity, max(64, fish.size * 2))
-            picture.thumbnail((fish.size, fish.size), Image.Resampling.LANCZOS)
-            if not picture.getchannel('A').getbbox():
-                raise ValueError('empty artwork')
-        except Exception as error:  # noqa: BLE001 - 任何 Shell 扩展异常都不该让整局崩掉
-            diag.log(f'fishing artwork fallback: identity skipped, error={type(error).__name__}')
-            return self.shadow_block(fish)
-        tinted = Image.new('RGBA', picture.size, (150, 214, 245, 255))
-        blended = Image.blend(picture.convert('RGBA'), tinted, 0.62)
-        blended.putalpha(picture.getchannel('A').point(lambda value: round(value * 0.86)))
-        # 浅色描边：把 alpha 通道膨胀 1px 画在底下，鱼影才不会沉进水面里。
-        halo_alpha = picture.getchannel('A').filter(ImageFilter.MaxFilter(3)).point(
-            lambda value: round(value * 0.42))
-        halo = Image.new('RGBA', picture.size, (198, 236, 255, 255))
-        halo.putalpha(halo_alpha)
-        frame = Image.new('RGBA', (picture.width + 4, picture.height + 4))
-        frame.alpha_composite(halo, (1, 1))
-        frame.alpha_composite(blended, (2, 2))
-        return frame
-
-    def shadow_block(self, fish):
-        """没有缩略图时的替身：一个椭圆 + 尾巴，纯色块。"""
-        size = fish.size
-        frame = Image.new('RGBA', (size, size))
-        draw = ImageDraw.Draw(frame)
-        color = tuple(fish.color) + (205,)
-        draw.ellipse((2, size * 0.25, size * 0.78, size * 0.78), fill=color)
-        draw.polygon([(size * 0.74, size * 0.5), (size - 1, size * 0.24), (size - 1, size * 0.76)], fill=color)
-        return frame
 
     def water_art(self):
         """静态水面：两层纯色 + 一条高光 + 几个气泡圈。画一次，之后每帧只做拷贝。"""
@@ -272,6 +249,8 @@ class FishingOverlay:
                     style, LAYER_CLASS, '', win32con.WS_CHILD, 0, 0, 1, 1,
                     self.parent, 0, win32api.GetModuleHandle(None), None)
             self.round.start(time.perf_counter())
+            # 开局落位：所有装得下的图标直接坐在格心，靠第一帧的 place 一次搬完。
+            self.stage.enter(time.perf_counter())
             self.present(self.windows['water'], self.water_background, self.band.left, self.band.top, True)
             self.position_layer(self.windows['water'], win32con.HWND_TOP)
             self.position_layer(self.windows['life'], win32con.HWND_TOP)
@@ -300,7 +279,6 @@ class FishingOverlay:
             if win32gui.IsWindow(hwnd):
                 win32gui.DestroyWindow(hwnd)
         self.windows = {}
-        self.sprites.clear()
         self.water_background = None
         self.visible = False
 
@@ -346,9 +324,22 @@ class FishingOverlay:
         return events
 
     # -- 每帧 --------------------------------------------------------------
+    def hook_screen(self):
+        """钩子的屏幕坐标（规则层用客户区坐标，写图标要用屏幕坐标）。"""
+        hook = self.round.hook
+        if hook is None:
+            return None
+        return (hook[0] + self.parent_origin[0], hook[1] + self.parent_origin[1])
+
     def draw(self, now, dt=0.0):
+        """推进一帧：喂输入 → 推进规则 → 把事件翻成图标的动作 → 画。
+
+        返回**这一帧该写给 Shell 的坐标**（屏幕坐标，``{identity: (x, y)}``）。
+        真正落盘由 runner 在 Tk 线程里调 ``LayoutSession.place`` 完成 ——
+        本方法只算不动手，这样掉帧不会影响坐标正确性，坐标错误也不会把绘制搞崩。
+        """
         if not self.visible:
-            return
+            return {}
         if self.desktop.get_geometry() != self.geometry:
             raise RuntimeError('显示器布局变化，已停止钓鱼并恢复桌面。')
         if now - self.monitor_checked >= 0.5:
@@ -357,46 +348,78 @@ class FishingOverlay:
                 raise RuntimeError('屏幕布局或 DPI 缩放变化，已恢复桌面，请重新开始。')
         events = list(self.update_pointer(now))
         events.extend(self.round.update(now))
-        if self.round.state == rules.SINKING and self.round.hook is not None:
-            fish = self.pond.fish_at(self.round.hook[0], self.round.hook[1], HOOK_RADIUS)
+        hook = self.hook_screen()
+        if self.round.state == rules.SINKING and hook is not None:
+            fish = self.stage.fish_at(hook[0], hook[1], HOOK_RADIUS)
             if fish is not None:
                 events.extend(self.round.bite(fish.as_mapping(), now))
         for event in events:
-            if event == 'bite':
-                self.hooked_identity = (self.round.fish or {}).get('identity')
-            elif event in ('catch', 'miss') and self.hooked_identity:
-                self.pond.take(self.hooked_identity)
-                self.hooked_identity = None
-                # 只记扩展名与稀有度，不落用户的文件名（与 diag 的既有隐私取向一致）。
-                fish = (self.round.basket[-1] if event == 'catch' and self.round.basket else None)
-                diag.log(f'fishing {event}: '
-                         f'extension={fish.get("extension") if fish else "-"} '
-                         f'rarity={fish.get("rarity") if fish else "-"} '
-                         f'basket={len(self.round.basket)}/{self.round.settings.basket_limit} '
-                         f'score={self.round.score} misses={self.round.misses}')
-        self.pond.update(now)
+            self._handle(event, now, hook)
+        # 高亮满 1 秒 → 这条鱼飞回快照原位；从此它就在桌面上了，不再参与浮动。
+        if self.highlight_identity and now >= self.highlight_until:
+            self.stage.send_home(self.highlight_identity, now)
+            self.highlight_identity = None
+        if self.round.state == rules.CLOSED and not self.release_sent:
+            # 本局结束：**水里剩下的全部**浮回原位，不能只还原钓到的，
+            # 否则局结束时桌面还是半空的（玩家会以为游戏把图标弄丢了）。
+            self.release_sent = True
+            self.stage.send_home_all(now)
+        struggle = self.round.state == rules.STRUGGLE
+        positions = self.stage.update(now, hook if struggle or self.highlight_identity else None)
         self.draw_life(now)
         self.draw_power(now)
-        self.draw_spark(now)
+        return positions
+
+    def _handle(self, event, now, hook):
+        """把规则层的事件翻成图标动作。规则层只吐字符串，不认识 stage。"""
+        if event == 'bite':
+            self.hooked_identity = (self.round.fish or {}).get('identity')
+            if self.hooked_identity:
+                self.stage.catch(self.hooked_identity, now)
+            return
+        if event not in ('catch', 'miss'):
+            return
+        identity = self.hooked_identity
+        self.hooked_identity = None
+        if event == 'catch':
+            fish = self.round.basket[-1] if self.round.basket else None
+            if identity:
+                self.stage.land(identity, now, hook)
+                self.highlight_identity = identity
+                self.highlight_until = now + rules.HIGHLIGHT_SECONDS
+            # 只记扩展名与稀有度，不落用户的文件名（与 diag 的既有隐私取向一致）。
+            diag.log(f'fishing catch: '
+                     f'extension={fish.get("extension") if fish else "-"} '
+                     f'rarity={fish.get("rarity") if fish else "-"} '
+                     f'basket={len(self.round.basket)}/{self.round.settings.basket_limit} '
+                     f'score={self.round.score} misses={self.round.misses}')
+        else:
+            if identity:
+                self.stage.release(identity, now)
+            diag.log(f'fishing miss: basket={len(self.round.basket)}/'
+                     f'{self.round.settings.basket_limit} score={self.round.score} '
+                     f'misses={self.round.misses}')
 
     def draw_life(self, now):
-        """水面上的一切动态内容：鱼影、钩子、挣扎圈、段数条、提示文字。"""
+        """水面上的一切动态内容：钩子、挣扎圈、段数条、提示文字、钓中高亮圈。
+
+        **不再画鱼**：C 方案里鱼就是真实图标本身，图标由 Shell 摆在格心上，
+        本层只在水面上叠半透明的水色，玩家透过水看到的是真图标。
+        """
         hwnd = self.windows['life']
-        if self.round.state == rules.CLOSED:
-            # 本局结束：水带整体收起（桌面回到原样），结算写在 Tk 工具条上。
+        if self.round.state == rules.CLOSED and self.stage.settled:
+            # 本局结束且图标全部归位：水带整体收起（桌面回到原样），结算写在工具条上。
             self.hide(hwnd)
             self.hide(self.windows['water'])
             return
         frame = self.water_background.copy()
         draw = ImageDraw.Draw(frame)
-        band = self.band
         self.draw_hud(draw, now)
-        for fish in self.pond.fishes:
-            self.draw_fish(frame, fish)
+        self.draw_catch_ring(draw, now)
         self.draw_hook(draw)
         self.draw_struggle(draw, now)
         self.draw_toast(draw, now)
-        self.present(hwnd, frame, band.left, band.top)
+        self.present(hwnd, frame, self.band.left, self.band.top)
 
     def draw_hud(self, draw, now):
         view = self.round.view(now)
@@ -407,21 +430,28 @@ class FishingOverlay:
         draw.text((self.band.width - self.pad, self.surface_height / 2), hint,
                   font=self.small_font, anchor='rm', fill=TEXT_DIM)
 
-    def draw_fish(self, frame, fish):
-        sprite = self.sprites.get(fish.identity)
-        if sprite is None:
+    def frame_point(self, x, y):
+        """屏幕坐标 → 水带帧内坐标（分层窗口按客户区贴图，帧原点即水带左上角）。"""
+        return (x - self.parent_origin[0] - self.band.left,
+                y - self.parent_origin[1] - self.band.top)
+
+    def draw_catch_ring(self, draw, now):
+        """被钩住 / 刚钓到的那条鱼：在它**当前**位置套一圈。
+
+        高亮 1 秒是钓中的唯一正反馈，位置取的是图标这一帧真实所在的位置，
+        所以它飞向钩子的整段路上圈都跟着走。
+        """
+        identity = self.highlight_identity or self.hooked_identity
+        fish = self.stage.by_id.get(identity) if identity else None
+        if fish is None or fish.state in (stage_module.IDLE, stage_module.GONE):
             return
-        left = int(round(fish.x - self.band.left - sprite.width / 2))
-        top = int(round(fish.y - self.band.top - sprite.height / 2))
-        box = (max(0, left), max(0, top),
-               min(frame.width, left + sprite.width), min(frame.height, top + sprite.height))
-        if box[2] <= box[0] or box[3] <= box[1]:
-            return
-        if box != (left, top, left + sprite.width, top + sprite.height):
-            # 贴边的鱼裁一刀再贴，避免 alpha_composite 报「源图超出目标」。
-            sprite = sprite.crop((box[0] - left, box[1] - top,
-                                  box[2] - left, box[3] - top))
-        frame.alpha_composite(sprite, (box[0], box[1]))
+        x, y = self.frame_point(fish.x + fish.size / 2, fish.y + fish.size / 2)
+        radius = fish.size / 2 + 6
+        lit = bool(self.highlight_identity) or self.round.state == rules.STRUGGLE
+        color = SPARK if self.highlight_identity else ACCENT
+        draw.ellipse((x - radius, y - radius, x + radius, y + radius),
+                     outline=color + (240 if lit else 150,), width=3)
+
 
     def draw_hook(self, draw):
         hook = self.round.hook
@@ -468,11 +498,12 @@ class FishingOverlay:
                            outline=PIP_DONE if filled else PANEL_LINE)
 
     def struggle_center(self):
-        """咬住的鱼在水带坐标系里的位置（鱼影位置 > 钩子位置 > 水带中央）。"""
+        """咬住的鱼在水带帧内的位置（图标当前位置 > 钩子位置 > 水带中央）。"""
         identity = (self.round.fish or {}).get('identity')
-        for fish in self.pond.fishes:
-            if fish.identity == identity:
-                return (fish.x - self.band.left, fish.y - self.band.top)
+        fish = self.stage.by_id.get(identity) if identity else None
+        if fish is not None and fish.state not in (stage_module.IDLE, stage_module.GONE):
+            # fish.x/y 是图标左上角，圈的圆心要落在图标本体中间。
+            return self.frame_point(fish.x + fish.size / 2, fish.y + fish.size / 2)
         hook = self.round.hook
         if hook is not None:
             return (hook[0] - self.band.left, hook[1] - self.band.top)
@@ -542,37 +573,6 @@ class FishingOverlay:
                                    radius=max(2, font.size // 4), fill=BAR_FILL)
         return frame
 
-    def draw_spark(self, now):
-        """钓到的那一瞬间，在**真实图标**上套一个 1 秒的高亮框（不移动它）。"""
-        hwnd = self.windows['spark']
-        highlight = self.round.highlight
-        left_edge = highlight.get('until', 0) - now if highlight else -1
-        if not highlight or left_edge <= 0:
-            self.hide(hwnd)
-            self.spark_key = None
-            return
-        rect = tuple(highlight.get('rect') or ())
-        if len(rect) != 4 or rect[2] <= rect[0]:
-            self.hide(hwnd)
-            return
-        alpha = 255 if left_edge > 0.35 else max(0, round(255 * left_edge / 0.35))
-        key = (rect, alpha)
-        if key == self.spark_key:
-            return
-        width = rect[2] - rect[0] + SPARK_PAD * 2
-        height = rect[3] - rect[1] + SPARK_PAD * 2
-        frame = Image.new('RGBA', (max(1, width), max(1, height)))
-        draw = ImageDraw.Draw(frame)
-        radius = max(6, min(width, height) // 5)
-        draw.rounded_rectangle((1, 1, frame.width - 2, frame.height - 2), radius=radius,
-                               outline=SPARK + (alpha,), width=3)
-        draw.rounded_rectangle((4, 4, frame.width - 5, frame.height - 5), radius=max(4, radius - 3),
-                               outline=SPARK + (alpha // 3,), width=1)
-        self.present(hwnd, frame, rect[0] - SPARK_PAD, rect[1] - SPARK_PAD)
-        if self.spark_key is None:
-            self.position_layer(hwnd, win32con.HWND_TOP, win32con.SWP_SHOWWINDOW | win32con.SWP_NOZORDER)
-        self.spark_key = key
-
     # -- 绘制基础设施 ------------------------------------------------------
     @staticmethod
     def position_layer(hwnd, after, flags=0):
@@ -612,4 +612,7 @@ class FishingOverlay:
         """给 Tk 工具条的一帧状态（runner 负责搬运）。"""
         view = self.round.view(now)
         view['settlement'] = '  '.join(self.round.settlement()) if view['finished'] else ''
+        view['remaining'] = self.stage.remaining()
+        view['degraded'] = self.degraded
+        view['suspended'] = self.stage.suspended
         return view

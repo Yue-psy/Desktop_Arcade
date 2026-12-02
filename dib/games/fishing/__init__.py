@@ -1,20 +1,25 @@
-"""钓鱼玩法 —— 合集里**唯一不写任何图标坐标**的一款。
+"""钓鱼玩法 —— C 方案：把桌面图标搬进底部水带当鱼。
 
 对外只有一个入口 ``main()``（注册表 ``entry='dib.games.fishing:main'``），
 由启动器以 ``--game fishing`` 子进程方式拉起。
 
-为什么这款玩法值得单独存在（以及为什么下面这些事不能"优化"掉）：
+**红线在 C 方案换了，先读这条再读代码**：以前是「一个坐标都不写」，
+现在是「**写了必须百分之百还原**」。具体：
 
-* 鱼是桌面图标的**影子**。图标本身一直可见、一直不动，钓到的那一瞬间
-  只在它身上套一个 1 秒的高亮框（``FishingOverlay.draw_spark``），位置绝不动；
-* 因此整个包**不调用** ``ShellDesktop.move`` / ``ShellDesktop.set_flags`` /
-  ``LayoutSession.apply``。``tests/test_fishing_rules.py`` 里有一条源码扫描测试守着它；
-* 仍然 ``begin(overlay_only=True)``：① 与台球互斥（并发启动时第二个会拿到
-  ``PendingRecovery`` 而不是两个进程同时接管桌面）；② 崩溃后 journal 里有
-  ``owner_pid`` / ``session_id``，看门狗有东西可读；③ ``overlay_only`` 时
-  ``restore()`` 只把 ``active`` 置 False，不调用 ``move()``，对桌面零副作用。
+* 图标真的会被搬进底部水带（``layout.plan_band`` 算格子，``stage`` 算动画），
+  但**写坐标只有一条通道**：``LayoutSession.place()``，而且只在主线程
+  （:meth:`FishingApp.flush_positions`）调用；
+* ``restore()`` 只依据 journal 里的 ``snapshot['items']`` 逐字还原，不看 ``last``，
+  所以无论这一局搬了多少次，退出时都能回到原位；
+* 因此退出路径的顺序是硬约束：**先停写坐标的循环 → 再停动画线程 → 最后 restore**，
+  且 ``restore()`` 必须在 ``root.destroy()`` 之前成功；``owned`` 为 True 时失败就
+  拒绝退出（宁可退不出去，也不能把桌面留在水里）；
+* 看门狗（``--watchdog``）从「可选的保险」升级成了**生命线**：进程被 ``taskkill /F``
+  杀掉时，只有它能把图标搬回去；
+* 自动排列（``ARRANGE_MASK``）开着时**不试图绕过**，直接降级成影子模式：
+  这一局一个坐标都不写，鱼就是原地不动的那些图标。
 
-生命周期严格照抄架构文档 7.2 节，退出路径上 ``restore()`` 必须先成功再 ``destroy()``。
+生命周期严格照抄架构文档 7.2 节。
 """
 from __future__ import annotations
 
@@ -30,20 +35,28 @@ import traceback
 import tkinter as tk
 from tkinter import messagebox
 
+import win32api
+import win32con
+import win32gui
+
 from ... import config, diag
 from ...display import dpi_context
 from ...hotkeys import Hotkeys
 from ...instance import acquire_instance, claim_instance_mutex
 from ...panel import BG, CARD, FONT, MUTED, TEXT
 from ...paths import runtime_directory
-from ...shell import LayoutSession, PendingRecovery, ShellDesktop
-from .overlay import FishingOverlay
+from ...shell import ARRANGE_MASK, LayoutSession, PendingRecovery, ShellDesktop
+from .overlay import FishingOverlay, plan_water
 from .runner import FishingRunner
 
 # 与注册表里 fishing 卡片的 accent 一致（``dib/games/__init__.py`` 的 '#7cc6ff'），
 # 让「卡片颜色 → 工具条颜色 → 水带高光」是同一个蓝，玩家一眼认出是同一款玩法。
 ACCENT = '#7cc6ff'
 POLL_MS = 50
+# 主线程写坐标的节拍。16ms ≈ 62Hz：动画线程 30fps 产出，主线程按最新一帧落盘，
+# 比 30fps 稍快就能保证「每一帧都写出去」，又不会把 Tk 事件循环挤住。
+FLUSH_MS = 16
+TAB_HOTKEY_ID = 23091
 # 面板最小宽度：收起引导后内容变窄，窗口跟着缩，标题会被 Windows 截成
 # 「桌面游乐场…」。给个下限，让标题栏始终完整显示产品名 + 玩法名。
 MIN_WIDTH = 300
@@ -83,6 +96,57 @@ def describe_error(error):
     return message
 
 
+class TabKey:
+    """全局 Tab 键 —— 「把桌面一秒还给你」。
+
+    为什么不用 Tk 的 ``bind('<Tab>')``：玩的时候鼠标在水带上，焦点随时可能被别的
+    窗口拿走，Tk 绑定会静默失效；而这条功能是 C 方案能被日常使用的前提，
+    失效一次玩家就得退出重进。所以注册一个**无修饰键的全局热键**，
+    它只在游戏进程活着的时候劫持 Tab，进程一退立刻恢复系统行为。
+    """
+
+    CLASS_NAME = f'{config.INTERNAL_NAME}FishingTabKey'
+
+    def __init__(self):
+        self.pending = queue.SimpleQueue()
+        self.registered = False
+        self.instance = win32api.GetModuleHandle(None)
+        window_class = win32gui.WNDCLASS()
+        window_class.hInstance = self.instance
+        window_class.lpszClassName = self.CLASS_NAME
+        window_class.lpfnWndProc = self._message
+        try:
+            win32gui.RegisterClass(window_class)
+        except win32gui.error as error:
+            if error.winerror != 1410:      # 1410 = 类已注册
+                raise
+        self.hwnd = win32gui.CreateWindow(self.CLASS_NAME, '', 0, 0, 0, 0, 0,
+                                          -3, 0, self.instance, None)
+        user32 = ctypes.windll.user32
+        user32.RegisterHotKey.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint, ctypes.c_uint]
+        user32.UnregisterHotKey.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        self.registered = bool(user32.RegisterHotKey(self.hwnd, TAB_HOTKEY_ID, 0, win32con.VK_TAB))
+        diag.log(f'fishing tab hotkey registered={self.registered}')
+
+    def _message(self, hwnd, message, wparam, lparam):
+        if message == win32con.WM_HOTKEY and wparam == TAB_HOTKEY_ID:
+            self.pending.put(wparam)
+            return 0
+        return win32gui.DefWindowProc(hwnd, message, wparam, lparam)
+
+    def close(self):
+        if not self.hwnd:
+            return
+        try:
+            if self.registered:
+                ctypes.windll.user32.UnregisterHotKey(self.hwnd, TAB_HOTKEY_ID)
+            win32gui.DestroyWindow(self.hwnd)
+        except Exception:  # noqa: BLE001 - 退出路径尽力而为
+            pass
+        self.hwnd = None
+        self.registered = False
+
+
 class FishingApp:
     """Tk 宿主：工具条窗口、布局会话、看门狗与轮询。"""
 
@@ -94,6 +158,9 @@ class FishingApp:
         # 「本进程是否真的持有过一份快照」。只有它为 True，``restore()`` 失败才值得
         # 拒绝退出 —— 见 ``close()`` 里那段说明（架构文档 7.6 的 P1）。
         self.owned = False
+        self.degraded = False      # 影子模式：自动排列开着，一个坐标都不写
+        self.flushing = False      # 主线程写坐标的循环是否在跑
+        self.tab = None
         self.watchdog = None
         self.hotkeys = None
         self.closing = False
@@ -122,7 +189,7 @@ class FishingApp:
         header = tk.Frame(body, bg=BG)
         header.pack(fill='x')
         tk.Label(header, text='钓鱼', font=(FONT, 16, 'bold'), fg=TEXT, bg=BG).pack(side='left')
-        tk.Label(header, text='只读图标 · 零位移', font=(FONT, 9), fg=MUTED, bg=BG).pack(
+        tk.Label(header, text='图标进水里 · 退出即还原', font=(FONT, 9), fg=MUTED, bg=BG).pack(
             side='left', padx=(10, 0), pady=(4, 0))
         # 「？」是引导的唯一入口：点开就在面板里展开 5 条规则。
         # 不弹窗、不遮水面、不占用水带那块操作区，玩家玩到一半也能随时收起来。
@@ -219,7 +286,21 @@ class FishingApp:
                     '检测到上一次未完成恢复（可能是其他玩法异常退出），'
                     f'请先运行主程序完成恢复。\n\n原始原因：{exc}') from exc
             self.session = LayoutSession(desktop, self.journal)
-            items = self.session.begin(overlay_only=True)
+            # 两件必须在 begin() 之前定下来的事，因为 ``overlay_only`` 一旦选定，
+            # 这一局「要不要拥有图标的处置权」就定了：
+            #   1）自动排列开着时**不要试图绕过** —— 图标会被 Shell 立刻吸回网格，
+            #      写坐标只会失败或者打架，直接降级成影子模式（一个坐标都不写）；
+            #   2）主屏工作区装不下一行图标（远程会话/极大缩放）时也一样降级，
+            #      只留一条窄水带让水面和钩子有地方画。
+            # 这里先只读地数一遍图标：多一次 items() 换来的是「降级判断不晚于落盘」。
+            reason = ''
+            try:
+                probe = desktop.items()
+                _band, reason = plan_water(desktop, len(probe))
+            except Exception as exc:  # noqa: BLE001 - 探测失败就交给 begin() 报真错
+                diag.log(f'fishing: 水带可行性探测失败，按不降级继续：{exc}')
+            self.degraded = bool(desktop.get_flags() & ARRANGE_MASK) or bool(reason)
+            items = self.session.begin(overlay_only=self.degraded)
             # begin() 成功之后才算「本进程持有了快照」。
             self.owned = True
             for item in items:
@@ -227,13 +308,27 @@ class FishingApp:
                 # 用户正在改名时实时读到的可能是空串，会让稀有度和窗口时长抖动。
                 item['name'] = desktop.display_name(item['id'])
             with dpi_context(-4):
-                overlay = FishingOverlay(desktop, items)
+                overlay = FishingOverlay(desktop, items, degraded=self.degraded)
             self.runner = FishingRunner(overlay)
             self.runner.start()
+            # 写坐标的循环跑在主线程（COM 对象属于主线程的 STA）。
+            self.flushing = True
+            self.root.after(FLUSH_MS, self.flush_positions)
+            self.tab = TabKey()
             # 线程先起来再拉看门狗：spawn_watchdog() 抛异常时，runner 的 finally
             # 会把 overlay 的 4 个分层窗口关掉，不留窗口泄漏（架构文档 7.6 的 P5）。
             self.watchdog = self.spawn_watchdog()
             self.deadline = time.monotonic() + START_TIMEOUT
+            if self.degraded:
+                # 降级模式下不去碰图标，只把桌面当水面，鱼是原地不动的图标。
+                if reason:
+                    self.hint.set('桌面可用空间太小，这次不动你的图标 · 点「？」看怎么玩')
+                else:
+                    self.hint.set('桌面开着「自动排列」，本次不动你的图标 · 点「？」看怎么玩')
+                diag.log(f'fishing degraded to shadow mode: arrange='
+                         f'{bool(desktop.get_flags() & ARRANGE_MASK)} reason={reason or "-"}')
+            else:
+                self.hint.set('按 Tab 随时把桌面还给你 · 点「？」看怎么玩')
             self.poll()
         except Exception as exc:
             self.fail(exc)
@@ -253,6 +348,51 @@ class FishingApp:
                                 creationflags=subprocess.CREATE_NO_WINDOW,
                                 cwd=str(runtime_directory()))
 
+    # -- 写坐标（只在主线程） ----------------------------------------------
+    def flush_positions(self):
+        """把动画线程算好的坐标落盘。
+
+        为什么必须在主线程：``ShellDesktop`` / ``LayoutSession`` 的 COM 接口指针是在
+        这里创建的（STA），跨线程直接调用是未定义行为。动画线程只算不写，
+        每帧把结果放单槽，本方法取走即清空 —— 主线程慢了就掉帧，不会积压坐标。
+        """
+        if self.closing or not self.flushing:
+            return
+        try:
+            if self.runner is not None:
+                if self.runner.error:
+                    raise self.runner.error
+                positions = self.runner.take_positions()
+                if positions:
+                    self.session.place(positions)
+        except Exception as exc:  # PendingRecovery / COM 失败都走统一的失败处置
+            self.fail(exc)
+            return
+        self.root.after(FLUSH_MS, self.flush_positions)
+
+    def toggle_restore(self):
+        """Tab：全部图标**瞬间**回原位、计时暂停；再按一次回到水里继续。
+
+        这条比任何视觉效果都重要：同事走过来让你发个文件，玩家要能一秒切回正常桌面，
+        而不是先退出游戏。所以这里不做动画，直接把原位坐标写下去。
+        """
+        if self.runner is None or self.session is None:
+            return
+        stage = self.runner.overlay.stage
+        now = time.perf_counter()
+        stage.suspended = not stage.suspended
+        if stage.suspended:
+            self.runner.overlay.round.pause(now)
+            self.status.set('桌面已还给你（计时暂停）· 再按 Tab 回到水里')
+        else:
+            self.runner.overlay.round.resume(now)
+            self.status.set('继续钓 · 随时按 Tab 把桌面还给你')
+        try:
+            # 不等下一帧：玩家按 Tab 的期待是「马上」。
+            self.session.place(stage.update(now, None))
+        except Exception as exc:  # noqa: BLE001
+            self.fail(exc)
+
     def poll(self):
         if self.closing:
             return
@@ -265,6 +405,13 @@ class FishingApp:
                 if identifier == config.HOTKEY_ID:
                     self.close()
                     return
+            if self.tab is not None:
+                while True:
+                    try:
+                        self.tab.pending.get_nowait()
+                    except queue.Empty:
+                        break
+                    self.toggle_restore()
             if self.runner.error:
                 raise self.runner.error
             if not self.runner.shown.is_set():
@@ -293,6 +440,10 @@ class FishingApp:
         status = view['label']
         if view['message']:
             status = f'{status} · {view["message"]}'
+        if view.get('suspended'):
+            status = '桌面已还给你（计时暂停）· 再按 Tab 回到水里'
+        elif view.get('remaining') is not None and not view['finished']:
+            status = f'{status} · 水里还有 {view["remaining"]} 个图标'
         self.status.set(status)
         if view['finished'] and not self.finished_shown:
             self.finished_shown = True
@@ -302,7 +453,7 @@ class FishingApp:
                      f'casts={view["casts"]} misses={view["misses"]}')
 
     def fail(self, error):
-        """出错了：先还原（overlay_only → 只置 active=False），再给中文提示。"""
+        """出错了：先把桌面还回去，再给中文提示；还回去失败就**不退出**。"""
         # 完整栈同时进 diag：冻结包里「ModuleNotFoundError」这类问题，
         # 只有栈能指出是谁在导入，光有一句异常消息查不出来。
         diag.log(f'fishing failed: {type(error).__name__}: {error}', traceback.format_exc())
@@ -316,6 +467,12 @@ class FishingApp:
         self.close()
 
     def restore(self):
+        # 顺序很重要：先停「写坐标」的循环，再停动画线程，最后才让 session 还原。
+        # 反过来的话，还原完成后循环还可能把图标重新推进水里（那就是真的弄丢桌面）。
+        self.flushing = False
+        if self.tab is not None:
+            self.tab.close()
+            self.tab = None
         if self.runner is not None:
             self.runner.stop()
             self.runner = None
@@ -330,11 +487,11 @@ class FishingApp:
         try:
             self.restore()
         except PendingRecovery as exc:
-            # 拒绝退出只有一个理由：**保护本进程真正做过的位移**，好让玩家重试。
-            # 钓鱼是 overlay_only 会话，一个坐标都没写过，``restore()`` 只会把
-            # journal 的 active 置 False，正常情况根本抛不出这个异常；真抛出来
-            # 只可能是拿到了别人残留的快照 —— 为它卡住退出毫无保护价值，
-            # 反而会让玩家连 Esc 都退不出去（架构文档 7.6 的 P1）。
+            # C 方案下这条是**真红线**：本进程确实把图标搬进过水带，restore() 失败
+            # 就等于桌面还泡在水里。所以只要 ``owned``（本进程持有快照），一律拒绝退出，
+            # 让玩家重试 —— 退不出去比丢桌面好。降级模式（overlay_only）下 restore()
+            # 不会抛这个异常；真抛出来只可能是拿到了别人残留的快照，
+            # 为它卡住退出毫无保护价值（架构文档 7.6 的 P1）。
             if self.owned:
                 messagebox.showwarning(config.PRODUCT_NAME,
                                        f'桌面恢复未完成：{exc}\n\n请重试退出。', parent=self.root)

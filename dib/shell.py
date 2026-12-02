@@ -113,6 +113,39 @@ class LayoutSession:
             self.last.update(positions)
         return len(positions)
 
+    def place(self, positions):
+        """Move icons to **absolute** positions (screen coordinates).
+
+        Why this exists next to :meth:`apply`:
+
+        * ``apply`` 把位移限制在台球验证过的安全区间（``-4 ≤ dx ≤ 4``、``-4 ≤ dy ≤ 18``），
+          因为台球只需要把图标轻微推开一点点；
+        * 钓鱼 C 方案要把整桌面图标搬进底部水带，位移是几百像素，硬套 ``apply`` 会
+          ``ValueError``。
+
+        两者**共用同一份 journal 与同一条 restore 路径**：位置先写进 ``last``，
+        退出时 ``restore()`` 依据 ``snapshot['items']`` 逐字还原（不看 ``last``），
+        所以多开这个入口不会削弱「一定还原得回去」这个保证。
+
+        只写「与上次不同」的条目：30fps 下大部分图标每帧确实在动，但静止的图标
+        （已回原位、容量溢出留在地上的）不会被反复推一遍，减少 Shell 调用。
+        """
+        if not self.snapshot or not self.snapshot.get('active'):
+            raise RuntimeError('No active layout session')
+        if list(self.backend.get_geometry()) != self.snapshot['geometry']:
+            raise PendingRecovery('显示器布局或分辨率已变化；已暂停，布局快照保留。')
+        changed = {}
+        for identity, (x, y) in positions.items():
+            if identity not in self.baseline:
+                continue
+            point = (int(round(x)), max(0, int(round(y))))
+            if self.last.get(identity) != point:
+                changed[identity] = point
+        if changed:
+            self.backend.move(changed)
+            self.last.update(changed)
+        return len(changed)
+
     def restore(self):
         """Restore the journaled layout and view flags, then close the session."""
         if self.snapshot is None:
