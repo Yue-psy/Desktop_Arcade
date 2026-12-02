@@ -701,6 +701,31 @@ DEFAULT_RARITY = 0.3      # 目录、无扩展名、其它后缀
 * 启动器侧无感：子进程退出即 `deiconify()`，不需要钓鱼回调任何东西；
 * 若某次钓鱼「钓到」了某个图标，**只是画面表现**，绝不动真实位置。
 
+### 7.6 首版实现（`dib/games/fishing/`）的代码审计结果
+
+交付形态：5 个模块 1740 行 + `tests/test_fishing_rules.py` 51 条用例，
+模块划分与本规格的 7.3 一致（`__init__` 宿主 / `overlay` 分层窗口 / `pond` 鱼群 /
+`rules` 规则层 / `runner` 帧循环）。以下为逐条审计。
+
+| 检查项 | 结论 | 依据 |
+| --- | --- | --- |
+| 调 `move()` / `set_flags()` / `apply()` | **无** | 包内自带 AST 守卫 `ZeroWriteRedLineTests`：遍历 5 个模块收集真实方法调用，与 `{move, set_flags, apply, SelectAndPositionItems}` 求交必须为空。用 AST 而非字符串搜索，注释里提到这些名字不会误判 |
+| 绕开 `begin(overlay_only=True)` | **无** | `__init__.py` 走「restore 清旧账 → 新建 session → `begin(overlay_only=True)`」；`shell.py` 在该参数下直接 `return items`，不执行 `set_flags(ARRANGE_MASK, 0)` |
+| `restore()` 在 `root.destroy()` 之前且失败拒绝退出 | **是** | `close()` 顺序 restore → 成功才 `closing=True` → 关热键 → `CloseHandle` → `destroy()`；失败弹 warning 后 `return` |
+| `ShellDesktop()` 无桌面会话时优雅降级 | **是** | `start()` 整体捕获 → `describe_error()` 追加「远程桌面/服务会话/沙箱」解释并附出错位置 → 中文弹窗；另硬校验「无主显示器」「桌面图标被隐藏」两种情况 |
+| 整个包对 `desktop` 的调用 | 仅 3 处，**全只读** | `get_geometry()` ×2、`display_name()` ×1，外加 `item_rects()` / `listview_count()` / `artwork()` |
+| 隐藏图标列表 | **从不** | 明确不 `ShowWindow(listview, SW_HIDE)`，所以 `close()` 也不需要 `SW_SHOWNA` 兜底 |
+
+**审计发现（均已转给实现方，不阻塞合并）**
+
+| 编号 | 问题 | 性质 |
+| --- | --- | --- |
+| P1 | 启动清旧账失败时连 Esc 都退不出去：残留 journal 若是台球的（`overlay_only=False`）且改过分辨率，`restore()` 抛 `PendingRecovery` → `fail()` 里再抛 → `close()` 又抛 → 每次重试必然失败，只能杀进程 | **底座问题，台球同样存在**（`ui.py` 与 `fishing/__init__.py` 是逐字重复的同一段）。建议引入 `owned` 语义：只有本次会话真正 `begin()` 成功才强制 restore |
+| P2 | `FishingRunner.stop()` 的 `join(5)` 超时抛异常，冒泡进 `close()` → 同样的退不出死锁，且卡住的线程不会自愈 | 钓鱼引入。原则：**只有做过位移的会话才值得为 restore 卡住退出**，`overlay_only` 会话不该 |
+| P3 | `fail()` 里 `_report()` 新建了第二个 `tk.Tk()`，会替换 `tk._default_root`，之后任何 `tk.StringVar()` 都抛 | 钓鱼引入。当前因 `fail()` 结尾立刻 destroy 而侥幸未暴露；建议复用 `self.root` |
+| P4 | `LAYER_CLASS` / 线程名仍写 `DesktopIconGames*` | 纯命名，底座侧同类四处已在 `faff1c9` 清掉 |
+| P5 | `spawn_watchdog()` 抛异常时 overlay 的 4 个分层子窗口不会被 close | 进程随即退出，无实害 |
+
 ---
 
 ## 8. 其他已落地的改动（顺手做掉，避免后续踩）
