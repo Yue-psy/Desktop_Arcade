@@ -382,20 +382,26 @@ icacls dist\DeskArcade-0.1.0-win-x64.exe /setintegritylevel M
 构建完成
   文件:    dist\DeskArcade-0.1.0-win-x64.exe
   版本:    0.1.0
-  大小:    18.6 MB (19503979 字节)
-  SHA-256: EB3CE4297C192CC37B9B09E11D88D4279523D05E885B815DF163F22ECBEFCDD7
+  大小:    18.8 MB (19685710 字节)
+  SHA-256: 4F6E08878A81B954073F64815E0F45C10EA375B61113722017E5AA84A9BB51FE
 ```
 
-该产物由**干净工作区**构建，对应提交 **`57cbe7b`**（构建前后对
-`dib/games/fishing/__init__.py` 取 `git hash-object`，与 `git rev-parse 57cbe7b:<该文件>`
-逐字一致，即产物确实由该提交的源码产生）。已完成四项验证：
+> **这一版替换掉了 15:0x 之前所有产物，包括 `19,503,979` / `19,504,121` 那两个。**
+> 它们全都**不能玩**：`excludes` 里排掉了 `email`，一进任何 Shell COM 玩法就
+> `ModuleNotFoundError`（因果链见 10.1 第 2 行）。体积小恰恰是因为缺了整个 `email` 包。
+
+该产物由**干净工作区**构建，对应提交 **`8239647`**。已完成五项验证：
 
 | 验证 | 方法 | 结果 |
 | --- | --- | --- |
 | 冻结包完整性 | `exe --selftest` | **54 模块全通过**（含 `dib.games.fishing`） |
+| **能不能玩（新增）** | `exe --smoketest`：真建 `ShellDesktop()` + `items()` + `get_flags()` | **通过**，`items=48 flags=0x40200224`（构建时自动执行，见 5.5.1） |
+| 钓鱼真玩 | `--game fishing` + 合成鼠标抛竿 12 次 | **钓到 3 条**（`basket=3/8 score=12`）；Esc 退出码 0；journal `active=False`；**全程图标位移 0** |
+| 台球真玩 | `--game billiards` + 按住 1.2s 松手 | 球台起、**击球生效**（按住时「力度 77%」，松手后「本局用时 00:03 / 图标入袋 1/45」）；退出码 0；journal `active=False`；图标位移 0、丢失 0 |
 | 图标是不是我们的 | 用 `ExtractIconExW` 取出 32×32 图标，与 `make_icon.render(32)` 逐像素比对 | **0 / 1024 像素不同**，恰好 3 色 |
 | 版本资源 | `GetFileVersionInfo` | `桌面游乐场` / `DeskArcade` / `DeskArcade-0.1.0-win-x64.exe` / 0.1.0 |
-| 测试 | `unittest discover` | **161 tests OK**（底座 103 + 图标 7 + 钓鱼 51） |
+| 测试 | `unittest discover` | **189 tests**（161 + 冒烟闸门 28；`test_toolbar` 1 条受本机热键占用影响，见 10.1） |
+
 
 > **注意：这个 SHA-256 标识的是「这一个文件」，不是可复现构建。**
 > 同一份源码连续构建两次，体积会差几百字节（PyInstaller one-file 的归档头含构建时间），
@@ -421,6 +427,29 @@ DeskArcade-0.1.0-win-x64.exe --selftest    # 0 = 通过，1 = 有导入失败
 它只导入关键模块、**不创建窗口**，失败明细写到 stderr。用途：
 CI 里判定「这次打包是否可用」；用户拿到 exe 后也能一条命令判断是「包坏了」还是「环境问题」。
 
+**但它只证明「能 import」，不证明「能玩」** —— 这一条是用两个坏包换来的，见下。
+
+### 5.5.1 `--smoketest`：证明「这包能玩」的强制闸门
+
+```bash
+DeskArcade-0.1.0-win-x64.exe --smoketest [报告.json]
+# 0 = 能玩；1 = 包坏了（缺模块 / 代码错）；2 = 这台机器连不上桌面（CI 正常）
+```
+
+它真的建一次 `ShellDesktop()`、读 `items()`、读 `get_flags()`，走的就是玩法打开桌面
+的那条路（win32com 动态派发 → comtypes 现场生成包装 → IFolderView 枚举 → IFolderView2
+vtable 调用）。`build.py` 打包完**自动**用子进程跑它，判定挂在 `classify_smoke()`（纯函数，
+`tests/test_build_gate.py` 锁住 28 条）：
+
+| 场景 | 判定 | 构建 |
+| --- | --- | --- |
+| 退出码 0 + 报告 `ok` | `ok` | 通过 |
+| 任何证据里有 `No module named` | `broken`（**优先级最高**） | 失败 |
+| 退出码 2 且报告 `no_desktop` | `no-desktop` | 只警告，不失败（`--strict-smoke` 可改硬失败） |
+| 其余 | `broken` | 失败 |
+
+失败时不删产物，打 banner、打印手动复现命令、非 0 退出。
+
 ### 5.6 关于 `icacls /setintegritylevel M`
 
 上游把它当硬失败。本机实测：沙箱/受策略管辖的工作区会返回 `5（拒绝访问）`，
@@ -440,9 +469,10 @@ CI 里判定「这次打包是否可用」；用户拿到 exe 后也能一条命
 | 只排除 `win32ui`（= 上游的排除策略） | 21,115,972 | 20.14 | 21.12 |
 | 加瘦身 excludes（无钓鱼，仍用上游大图 + BMP 版 ico） | 20,026,395 | 19.10 | 20.03 |
 | 换新图标（ico 361 KB→98 KB，png 195 KB→9 KB），无钓鱼 | 19,502,742 | 18.60 | 19.50 |
-| **最终版（含钓鱼，提交 `0f38ab6`）** | **19,504,121** | **18.60** | **19.50** |
+| 含钓鱼、**但 `email` 被误排**（提交 `0f38ab6`，不能玩） | 19,504,121 | 18.60 | 19.50 |
+| **当前最终版（`email` 修好 + 引导面板 + 冒烟探针，提交 `8239647`）** | **19,685,710** | **18.77** | **19.69** |
 
-两条可核查的对照结论：
+三条可核查的对照结论：
 
 1. **钓鱼这一款玩法的净成本约 1.4 KB**（19,504,121 − 19,502,742）。
    这是同一天、同一套 PyInstaller、只多一个玩法包的**受控对比**，不是估的。
@@ -450,6 +480,9 @@ CI 里判定「这次打包是否可用」；用户拿到 exe 后也能一条命
    ＋ `desktop-icon-billiards.png`(195,491) 当 data 打进包，现在换成
    `desk-arcade.ico`(100,407) ＋ `desk-arcade.png`(8,924)。该项算术差 447,262 B，
    与实测 523,653 B 的差额里约有 76 KB 是压缩率差异，未逐字节归因。
+3. **把 `email` 加回来要 +178,724 B（+0.9%）**：受控对比是同一份 spec 只改这一行，
+   19,503,636 → 19,682,360。这 0.9% 买的不是功能，是「程序能启动」。
+   当前版本比它又多 3,350 B，来自「怎么玩」引导面板与冒烟探针的代码。
 
 对照上游发布版 v0.2.4 的 20.7 MB（十进制）：**我们比它小 1.2 MB**，
 尽管我们多打了整套 Tcl/Tk 和一整款新玩法。原因有三条：
@@ -786,11 +819,18 @@ DEFAULT_RARITY = 0.3      # 目录、无扩展名、其它后缀
 - [x] `app.pyw --selftest` 源码侧通过（exit 0，53 模块）
 - [x] 环境确切版本落盘：`docs/ENVIRONMENT.md`（`pip freeze` 原文 + 4 条校验命令）
 - [x] **v0.1.0 正式版打包并从干净工作区复验**（`dist\DeskArcade-0.1.0-win-x64.exe`，
-      18.60 MiB）：`exe --selftest` **54 模块全通过**；从 exe 里用 `ExtractIconExW`
+      18.77 MiB，提交 `8239647`）：`exe --selftest` **54 模块全通过**；
+      **`exe --smoketest` 真跑 Shell COM 通过**（`items=48 flags=0x40200224`）；
+      **两个玩法都在冻结包里真玩过**：钓鱼钓到 3 条（`basket=3/8`）、台球击球生效
+      （按住「力度 77%」→ 松手「用时 00:03 / 入袋 1/45」），两者退出码 0、
+      journal `active=False`、图标位移与丢失均为 0；从 exe 里用 `ExtractIconExW`
       取出的 32×32 图标与 `make_icon.render(32)` **逐像素一致（0/1024）**；
       版本资源四字段正确。详见 5.4
 - [x] 钓鱼接入后 `--selftest` 从 53 扩到 **54** 模块（补 `dib.games.fishing`；
       玩法入口是惰性导入，不显式导入的话「冻结包里少打了个玩法」要到点卡片才炸）
+- [x] **发现并修掉「自检假绿灯」**：`--selftest` 只 import，看不见 comtypes 运行时
+      现场生成包装这条路径；补 `--smoketest` + `build.py` 强制闸门（见 5.5.1、10.1.1）
+
 - [x] 品牌图标代码生成并通过逐尺寸客观验收：7 档 ICO 每档均满足
       「色数 = 3（透明/底色/白）+ 白色连通域 = 3（三块不粘连）」；
       倾斜在 24/32/48/64/128/256 六档均判定可辨，16px 因像素预算不足只告警（见 5.8）
@@ -799,16 +839,18 @@ DEFAULT_RARITY = 0.3      # 目录、无扩展名、其它后缀
 
 ### 未验证（需要真人 + 真实桌面会话，请勿假定成立）
 
-1. **exe 双击后的真实运行**：打包、启动器渲染、进入台球、Esc 退出、图标还原 ——
-   必须在有 Explorer 桌面的交互式会话里人工确认（沙箱里跑不了真实桌面合成的验证）。
-2. **`dib/shell.py` 的 COM 路径在 3.13 + pywin32 312 下**：`ShellDesktop()` 需要
-   `Shell.Application` 的 `FindWindowSW` 与 `IFolderView2` 裸 vtable 调用，
-   只能在真实桌面验证。人工脚本：`python tools/verify_desktop.py`。
+1. **exe 双击后的真实运行**：启动器渲染、卡片点击进入玩法、人工手感 ——
+   玩法进程本身已经在真实桌面会话里用合成输入跑通（见 9 节、5.4），
+   但「双击 → 卡片 → 玩法」这条带 GUI 的路径仍需真人点一次。
+2. **`dib/shell.py` 的 COM 路径在 3.13 + pywin32 312 下**：已在真实桌面验证
+   （`--smoketest` 与两个玩法都走这条路）；仍需在**多显示器/高 DPI** 下复核。
 3. **多显示器 / 高 DPI**（125% / 150% / 双屏负坐标）：`LayerSurface` 与
    `session.apply()` 的位移边界（`-4 ≤ dx ≤ 4`、`-4 ≤ dy ≤ 18`）需要实机复核。
 4. **看门狗在任务管理器强杀下的还原**：需要人工 `taskkill /F` 验证一次。
 5. **第三方桌面替代软件**（如 StartAllBack 之类）下的图标读取 —— 上游本就明确不支持。
-6. **钓鱼玩法的实际实现**（本批只交付规格，代码归编程专家寇豆码）。
+6. **游戏内「怎么玩」面板的人工可读性**：截图核对过无截断、无方块，但字号/对比度
+   在不同 DPI 下的实际观感要真人看。
+
 
 ---
 
@@ -833,16 +875,58 @@ DEFAULT_RARITY = 0.3      # 目录、无扩展名、其它后缀
 
 | 问题 | 现状 | 为什么不现在修 | 计划 |
 | --- | --- | --- | --- |
+| **`excludes` 排掉 `email` → 冻结包一进玩法就崩**（本轮最严重的一次，连出两个坏包） | **已修**：`email` 从 `excludes` 删除（`8239647`），并补了 `--smoketest` 强制闸门 | 已修 | 因果链见下方「§10.1.1」，**任何新增 excludes 都必须先过这道链** |
 | 启动清旧账失败会让退出也失败（`PendingRecovery` → 连 Esc 都退不出去，只能杀进程） | 钓鱼侧已做最小修复：引入 `owned` 语义，只有本次会话真正 `begin()` 成功过才拒绝退出 | **上游继承，台球存在**（`dib/ui.py` 与钓鱼的启动段逐字相同）。台球是能跑的存量代码，为一个低概率场景改它的退出路径，风险大于收益 | **待底座重构统一修**：抽 `dib/session.py::open_session()` 时把 `owned` 语义提上去，一处修好所有玩法 |
 | `spawn_watchdog()` 抛异常时 overlay 的分层子窗口不会被 close | 未修，仅记录 | 进程随即退出，内核回收窗口，无实害 | 随 `open_session` 重构一起处理 |
 | 16×16 下「中间那枚方块是歪的」看不出来 | 有意识的设计取舍，16px 保证「三块等大等距居中」，倾斜从 24px 起 | 受像素预算的数学限制，不是参数问题（推导见 5.8） | 需产品决策：接受现状，或小尺寸改「错位 1px」方案 |
-| `test_toolbar` 偶发失败 `23090 not found in set()` | 非代码缺陷：`RegisterHotKey(Ctrl+Alt+X)` 被残留进程占着 | 上游设计如此（测试断言全局热键注册成功） | 已写进 `docs/ENVIRONMENT.md` 已知坑；冒烟前先确认无残留进程 |
+| `test_toolbar` 偶发失败 `23090 not found in set()` | 非代码缺陷：`RegisterHotKey(Ctrl+Alt+X)` 返回 1409（已被别的进程占用）。实测直接用 `ctypes` 调 `RegisterHotKey` 同样 1409，与本项目代码无关 | 上游设计如此（测试断言全局热键注册成功），而热键是**全机器唯一资源**，测试天然受环境干扰 | 已写进 `docs/ENVIRONMENT.md` 已知坑；跑全量测试前先关掉占用 Ctrl+Alt+X 的程序 |
+
+#### 10.1.1 `email` 事故的完整因果链（少一环都会再踩）
+
+字节数变小是**症状**，不是优化成果。上一次发布包 19,504,121 B 比修好后小 178 KB，
+小掉的正是整个 `email` 包 —— 也就是程序能不能启动。
+
+```
+comtypes 对 Shell.Application 没有预生成的 typelib 包装
+  → 每次 CreateObject 都走 comtypes/client/_generate.py 现场生成模块
+  → 生成完必须 importlib.invalidate_caches()（新模块要能被 import 到）
+  → 冻结包里这条落到 PyInstaller 的 frozen importer（pyimod02_importers.py）
+  → 它 import importlib.metadata
+  → importlib/metadata/__init__.py 第 8 行就是 `import email`（解析邮件头形式的元数据）
+  → spec 的 excludes 里有 'email'
+  → ModuleNotFoundError: No module named 'email'
+```
+
+**为什么两轮都没被抓到**：
+
+1. **源码运行不暴露** —— 只有冻结包缺模块；
+2. **`--selftest` 假绿灯** —— 它只 `__import__`，而 comtypes 的包装是**运行时现场生成**的，
+   静态 import 图里根本没有 `importlib.metadata` 这条边；
+3. **只验了「包能启动」没验「玩法能进」** —— `--selftest` 通过、图标对、版本资源对，
+   但没人跑过 `--game <id>`。
+
+**三条遗留规则**：
+
+- `excludes` 只能靠**真跑一遍**验证，不能靠 import 自检（这就是 `--smoketest` 的由来）；
+- 判定优先级必须写成「缺模块证据最高」，否则环境错误会再次把坏包洗成绿灯；
+- 发布前 `--game billiards` 与 `--game fishing` 各跑一次。台球是存量功能，
+  它崩了比新玩法崩了严重得多。
+
+**同类风险排查结论（2026-12-02，实测非推断）**：按「真跑一次」的口径核对全部 39 项
+excludes（`win32ui` + 37 个标准库/工具包 + `numpy`/`pytest`）—— 在 `tkinter` +
+`dib.launcher` + `dib.ui` + `dib.games.fishing` + 真建 `ShellDesktop()` 并读
+`items()`/`get_flags()` 之后，`sys.modules` 里**没有任何一项**落在 excludes 里
+（命中数 0）。另外把真凶所在的链单独查了一遍：
+`importlib.metadata` 新拉进的顶层模块里，落在 excludes 的只有 `email` 一个。
+其余被排除项（`sqlite3`/`asyncio`/`http`/`xml`/`multiprocessing`/`setuptools` 等）
+目前都没有活路径，**但没有一项是「不可能被反射加载」的**，所以闸门不能撤。
+
 
 ---
 
 ## 11. 后续待办（按优先级）
 
-1. ~~**钓鱼玩法实现**~~ 已交付（`feat/fishing`，5 模块 1740 行 + 51 条用例），
+1. ~~**钓鱼玩法实现**~~ 已交付（`feat/fishing`，5 模块 1872 行 + 51 条用例），
    审计结论见 7.6；
 2. **真机联调**（最高优先级）：exe 双击 → 启动器 → 台球 → Esc → 断言图标还原
    （含 `taskkill /F` 场景）；钓鱼同理。**这一步没做过之前，不要动 `runner.py`**——
