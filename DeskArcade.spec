@@ -63,6 +63,9 @@ a = Analysis(
         # 玩法注册表与已知玩法入口；每新增一款玩法在这里补一行。
         'dib.games',
         'dib.games.base',
+        # 钓鱼：入口是 `--game fishing` 的惰性导入，静态分析看不到这个包本身。
+        # 包内 `from .overlay import ...` 是静态导入，子模块会被自动带上，不用逐个列。
+        'dib.games.fishing',
         'dib.ui',
         # 排名摘除后拆分出来的纯本地设置模块。
         'dib.settings',
