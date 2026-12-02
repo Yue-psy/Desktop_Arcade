@@ -88,7 +88,16 @@ def by_id(identifier: str) -> GameSpec:
 
 
 def available(games=GAMES):
-    """已实现（入口模块存在）的玩法子集，启动器用它决定卡片是否可点。"""
+    """已实现（入口模块存在）的玩法子集，顺序与传入序列一致。
+
+    注意两点，都是踩过才写的：
+
+    * 启动器**不**用它 —— ``dib/launcher.py`` 要逐卡片画「开发中」，所以自己调
+      ``GameSpec.available()``，这里只是给工具与测试用的便捷函数；
+    * 返回的是 ``GameSpec`` 元组，``GameSpec`` 是 frozen dataclass 且没开 ``order``，
+      所以**不能直接 ``sorted(available())``**（会抛 ``TypeError``）。
+      要排序请显式给键：``sorted(available(), key=lambda game: game.id)``。
+    """
     return tuple(game for game in games if game.available())
 
 
