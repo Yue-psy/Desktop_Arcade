@@ -54,7 +54,10 @@ class RegistryTests(unittest.TestCase):
             validate((GameSpec('Bad-Id', '甲', '说明', '#ffffff', 'dib.ui:main'),))
 
     def test_read_only_games_are_declared(self):
-        # 钓鱼是零位移玩法：这条断言是「不要偷偷写坐标」的护栏。
+        # 这条断言守的是「退出后桌面一位不差」，不是「运行中不碰图标」：
+        # 钓鱼 v2 会把图标搬进水里，但 restore() 逐字还原，所以仍是 False。
+        # 「写坐标只能走 LayoutSession.place」那条红线在
+        # tests/test_fishing_rules.py::WriteChannelRedLineTests 里。
         self.assertFalse(by_id('fishing').touches_icons)
         self.assertTrue(by_id('billiards').touches_icons)
 

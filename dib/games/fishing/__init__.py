@@ -16,7 +16,9 @@
   拒绝退出（宁可退不出去，也不能把桌面留在水里）；
 * 看门狗（``--watchdog``）从「可选的保险」升级成了**生命线**：进程被 ``taskkill /F``
   杀掉时，只有它能把图标搬回去；
-* 自动排列（``ARRANGE_MASK``）开着时**不试图绕过**，直接降级成影子模式：
+* 自动排列 / 网格对齐开着时，**先交给 ``LayoutSession.begin()`` 去临时关掉**
+  （`set_flags(ARRANGE_MASK, 0)` + 复查，退出时 `restore()` 原样写回，台球已验证）；
+  **只有关不掉**（`ArrangeLocked`，被第三方桌面工具锁了视图标志）才降级成影子模式：
   这一局一个坐标都不写，鱼就是原地不动的那些图标。
 
 生命周期严格照抄架构文档 7.2 节。
@@ -45,7 +47,7 @@ from ...hotkeys import Hotkeys
 from ...instance import acquire_instance, claim_instance_mutex
 from ...panel import BG, CARD, FONT, MUTED, TEXT
 from ...paths import runtime_directory
-from ...shell import ARRANGE_MASK, LayoutSession, PendingRecovery, ShellDesktop
+from ...shell import ArrangeLocked, LayoutSession, PendingRecovery, ShellDesktop
 from .overlay import FishingOverlay, plan_water
 from .runner import FishingRunner
 
@@ -286,21 +288,36 @@ class FishingApp:
                     '检测到上一次未完成恢复（可能是其他玩法异常退出），'
                     f'请先运行主程序完成恢复。\n\n原始原因：{exc}') from exc
             self.session = LayoutSession(desktop, self.journal)
-            # 两件必须在 begin() 之前定下来的事，因为 ``overlay_only`` 一旦选定，
-            # 这一局「要不要拥有图标的处置权」就定了：
-            #   1）自动排列开着时**不要试图绕过** —— 图标会被 Shell 立刻吸回网格，
-            #      写坐标只会失败或者打架，直接降级成影子模式（一个坐标都不写）；
-            #   2）主屏工作区装不下一行图标（远程会话/极大缩放）时也一样降级，
-            #      只留一条窄水带让水面和钩子有地方画。
-            # 这里先只读地数一遍图标：多一次 items() 换来的是「降级判断不晚于落盘」。
+            # 这一局到底要不要「拥有图标处置权」，只在两件事都成立时才放弃：
+            #   1）主屏工作区装不下一行图标（远程会话/极大缩放）→ 没地方摆，降级；
+            #   2）`begin(overlay_only=False)` **关不掉**自动排列/网格对齐（被第三方
+            #      桌面工具锁了视图标志）→ 才降级。
+            # 注意顺序：**先乐观地关排列，关不掉才降级**。`begin()` 内部就是
+            # `set_flags(ARRANGE_MASK, 0)` + 复查，退出时 `restore()` 把
+            # `snapshot['flags']` 原样写回 —— 台球一直这么干且实测有效，
+            # 钓鱼没有理由放弃这个已经验证过的能力。
+            # 早先的写法是「读到 arrange 就绕开」，结果 Windows 默认设置（开着
+            # 「将图标与网格对齐」）下这个玩法对绝大多数用户压根不会出现。
             reason = ''
             try:
                 probe = desktop.items()
                 _band, reason = plan_water(desktop, len(probe))
             except Exception as exc:  # noqa: BLE001 - 探测失败就交给 begin() 报真错
                 diag.log(f'fishing: 水带可行性探测失败，按不降级继续：{exc}')
-            self.degraded = bool(desktop.get_flags() & ARRANGE_MASK) or bool(reason)
-            items = self.session.begin(overlay_only=self.degraded)
+            self.degraded = bool(reason)
+            if self.degraded:
+                items = self.session.begin(overlay_only=True)
+            else:
+                try:
+                    items = self.session.begin(overlay_only=False)
+                except ArrangeLocked as exc:
+                    # 只有「关不掉」才降级：这一局一个坐标都不写，鱼就是原地不动的图标。
+                    # begin() 失败时内部已经 restore() 过（journal 不会留在 active），
+                    # 所以可以就地重开一次 overlay_only 会话。
+                    diag.log(f'fishing: 关不掉自动排列，降级成影子模式：{exc}')
+                    self.degraded = True
+                    reason = 'arrange'
+                    items = self.session.begin(overlay_only=True)
             # begin() 成功之后才算「本进程持有了快照」。
             self.owned = True
             for item in items:
@@ -321,12 +338,11 @@ class FishingApp:
             self.deadline = time.monotonic() + START_TIMEOUT
             if self.degraded:
                 # 降级模式下不去碰图标，只把桌面当水面，鱼是原地不动的图标。
-                if reason:
-                    self.hint.set('桌面可用空间太小，这次不动你的图标 · 点「？」看怎么玩')
+                if reason == 'arrange':
+                    self.hint.set('桌面锁着「自动排列」，本次不动你的图标 · 点「？」看怎么玩')
                 else:
-                    self.hint.set('桌面开着「自动排列」，本次不动你的图标 · 点「？」看怎么玩')
-                diag.log(f'fishing degraded to shadow mode: arrange='
-                         f'{bool(desktop.get_flags() & ARRANGE_MASK)} reason={reason or "-"}')
+                    self.hint.set('桌面可用空间太小，这次不动你的图标 · 点「？」看怎么玩')
+                diag.log(f'fishing degraded to shadow mode: reason={reason or "-"}')
             else:
                 self.hint.set('按 Tab 随时把桌面还给你 · 点「？」看怎么玩')
             self.poll()

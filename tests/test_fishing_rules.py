@@ -12,7 +12,7 @@ import tempfile
 import unittest
 
 from dib.games.fishing import layout, rules, stage
-from dib.shell import LayoutSession, PendingRecovery
+from dib.shell import ARRANGE_MASK, ArrangeLocked, LayoutSession, PendingRecovery
 
 ARENA = (0, 900, 1000, 1020)   # (left, top, right, bottom)
 
@@ -569,10 +569,15 @@ class FakeDesktop:
 
     它的价值在于能把「搬走 → 还原」两次真实写坐标都记下来（``calls``），
     于是可以断言「确实搬出去几百像素」而不是「什么都没发生也照样通过」。
+
+    ``arrange_locked=True`` 用来模拟被第三方桌面工具锁住视图标志的机器：
+    ``set_flags()`` 收不到效果，``get_flags()`` 永远返回 ARRANGE 位。
     """
 
-    def __init__(self, count=45, flags=0x00200000, geometry=(0, 0, 1920, 1080, 1)):
+    def __init__(self, count=45, flags=0x00200000, geometry=(0, 0, 1920, 1080, 1),
+                 arrange_locked=False):
         self.flags = flags
+        self.arrange_locked = arrange_locked
         self.geometry = tuple(geometry)
         self.order = [f'C:/演示/图标{index:02d}.txt' for index in range(count)]
         # 模仿真实桌面：10 列网格，左上角起，行距 96。
@@ -585,9 +590,11 @@ class FakeDesktop:
                 for identity in self.order]
 
     def get_flags(self):
-        return self.flags
+        return self.flags | (ARRANGE_MASK if self.arrange_locked else 0)
 
     def set_flags(self, mask, value):
+        if self.arrange_locked:
+            return                      # 锁住了：写不进去
         self.flags = (self.flags & ~mask) | (value & mask)
 
     def get_geometry(self):
@@ -683,6 +690,77 @@ class RestoreGuaranteeTests(unittest.TestCase):
         writes = len(self.desktop.calls)
         self.assertEqual(session.place({'C:/后来才有的东西.txt': (10, 10)}), 0)
         self.assertEqual(len(self.desktop.calls), writes)
+
+
+class ArrangeLockedTests(unittest.TestCase):
+    """「关得掉排列就正常玩，关不掉才降级」—— 钓鱼宿主的降级判断全靠这条语义。
+
+    背景：**Windows 默认开着「将图标与网格对齐」**。早先的写法是「读到 arrange
+    就降级」，结果这个玩法对绝大多数用户压根不会出现；而台球一直靠
+    `begin()` 里的 `set_flags(ARRANGE_MASK, 0)` 正常跑。所以：
+    能关 → ``overlay_only=False`` 正常玩；关不掉 → 抛 ``ArrangeLocked`` 才降级。
+    """
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.journal = pathlib.Path(directory.name) / 'layout.json'
+
+    def test_flags_that_can_be_cleared_do_not_degrade(self):
+        desktop = FakeDesktop(6, flags=ARRANGE_MASK)      # 桌面开着对齐到网格
+        session = LayoutSession(desktop, self.journal)
+        items = session.begin(overlay_only=False)         # 不该抛
+
+        self.assertEqual(len(items), 6)
+        self.assertFalse(desktop.get_flags() & ARRANGE_MASK, '排列位应该被临时关掉')
+        self.assertEqual(session.place({'C:/演示/图标00.txt': (10, 900)}), 1)
+
+        session.restore()
+        self.assertTrue(desktop.get_flags() & ARRANGE_MASK, '退出后排列位必须原样写回')
+        self.assertEqual(desktop.flags, ARRANGE_MASK)
+
+    def test_locked_flags_raise_a_specific_error(self):
+        """锁住的机器必须抛 ``ArrangeLocked``，宿主才能精确地降级而不是一律失败。"""
+        desktop = FakeDesktop(6, flags=ARRANGE_MASK, arrange_locked=True)
+        session = LayoutSession(desktop, self.journal)
+        with self.assertRaises(ArrangeLocked):
+            session.begin(overlay_only=False)
+        # 台球（dib/ui.py）只捕 RuntimeError：新类型必须是它的子类，否则会改变台球行为。
+        self.assertTrue(issubclass(ArrangeLocked, RuntimeError))
+
+    def test_a_locked_desktop_never_writes_coordinates(self):
+        desktop = FakeDesktop(6, flags=ARRANGE_MASK, arrange_locked=True)
+        session = LayoutSession(desktop, self.journal)
+        with self.assertRaises(ArrangeLocked):
+            session.begin(overlay_only=False)
+        # 半途失败时坐标一个都没动过，所以连「搬回原位」的那次 move 都不该发生：
+        # 真机上那种写入会被 Shell 吸回，反而让 restore() 误报「桌面未恢复」。
+        self.assertEqual(desktop.calls, [], '关不掉排列时一个坐标都不许写')
+
+    def test_abandon_is_refused_once_coordinates_were_written(self):
+        """写过坐标就不许「放弃」—— 那等于把桌面留在水里。"""
+        desktop = FakeDesktop(6, flags=0)
+        session = LayoutSession(desktop, self.journal)
+        session.begin(overlay_only=False)
+        session.place({'C:/演示/图标00.txt': (10, 900)})
+        with self.assertRaises(RuntimeError):
+            session.abandon()
+        self.assertTrue(json.loads(self.journal.read_text(encoding='utf-8'))['active'])
+        session.restore()
+        self.assertFalse(json.loads(self.journal.read_text(encoding='utf-8'))['active'])
+
+    def test_a_failed_begin_leaves_no_active_journal(self):
+        """降级要能就地重开 overlay_only 会话，所以失败的 begin 不能留 active journal。"""
+        desktop = FakeDesktop(6, flags=ARRANGE_MASK, arrange_locked=True)
+        session = LayoutSession(desktop, self.journal)
+        with self.assertRaises(ArrangeLocked):
+            session.begin(overlay_only=False)
+        self.assertFalse(json.loads(self.journal.read_text(encoding='utf-8'))['active'])
+
+        session = LayoutSession(desktop, self.journal)
+        items = session.begin(overlay_only=True)          # 就地降级：不该被残留卡住
+        self.assertEqual(len(items), 6)
+        self.assertEqual(session.restore(), {'success': True, 'restored': 0, 'missing': 0})
 
 
 WRITER_FILE = '__init__.py'

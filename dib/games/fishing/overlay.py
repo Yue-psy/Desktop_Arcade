@@ -84,9 +84,9 @@ def plan_water(desktop, count):
 
     * ``'small'`` —— 工作区太小，一行图标都排不下（远程会话/极大缩放的常见情况）。
       这时仍然给一条窄水带，让水面、钩子和 HUD 有落脚处，玩家还能玩「原地不动的鱼」；
-    * 自动排列（``ARRANGE_MASK``）由调用方判断后自己传 ``degraded=True`` 进来，
-      不在这里读 flags —— 这个函数是给「还没 begin() 之前」用的，那时读 flags
-      会和 ``LayoutSession.begin()`` 的关排列时序搅在一起。
+    * 自动排列由调用方处理：``begin(overlay_only=False)`` 关得掉就正常玩，关不掉
+      抛 ``ArrangeLocked`` 后调用方传 ``degraded=True`` 进来 —— 这个函数不读 flags，
+      因为它要在 ``begin()`` 之前跑，那时读到的排列状态还没有意义；
 
     ``desktop`` 只用来取坐标上下文的一致来源，本函数自己读显示器布局。
     """

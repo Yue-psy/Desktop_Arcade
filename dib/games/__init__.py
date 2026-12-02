@@ -10,8 +10,8 @@
 
 * 玩法在**自己的子进程**里运行，启动器只负责拉起与等待；
 * 谁 ``LayoutSession.begin()``，谁就必须在退出路径上 ``restore()``；
-* 只读玩法（``touches_icons=False``）也走 ``begin(overlay_only=True)``，
-  以便：① 拦住并发的台球实例；② 崩溃后看门狗有一个可落的 journal。
+* ``touches_icons`` 声明的是「**退出后**桌面是否与进入前一位不差」，不是「运行中碰不碰图标」。
+  钓鱼 v2 会在局中把图标搬走，但退出时逐字还原，所以仍是 ``False``。
 """
 from __future__ import annotations
 
@@ -29,9 +29,11 @@ GAMES = validate((
     GameSpec(
         id='fishing',
         title='钓鱼',
-        subtitle='只读图标，零位移，最安全的解压玩法',
+        subtitle='图标沉进水里当鱼，钓上来再放回原位',
         accent='#7cc6ff',
         entry='dib.games.fishing:main',
+        # 局中会搬走图标，但退出（含强杀时由看门狗兜底）后逐字还原 ——
+        # 声明的是「退出后桌面一位不差」，不是「不碰图标」。
         touches_icons=False,
     ),
     GameSpec(
