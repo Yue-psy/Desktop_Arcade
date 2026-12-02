@@ -92,7 +92,15 @@ a = Analysis(
         'PyInstaller',
         # 运行时完全没碰的标准库大件
         'sqlite3', 'asyncio', 'concurrent', 'multiprocessing',
-        'email', 'http', 'html', 'xml', 'xmlrpc',
+        # 不要排除 'email'：这是硬依赖，不是可选大件。
+        #   comtypes 对 Shell.Application 没有预生成包装，每次都在运行时现场生成
+        #   → 生成完调 importlib.invalidate_caches()
+        #   → 冻结包里这条落到 PyInstaller 的 frozen importer，它 import importlib.metadata
+        #   → importlib/metadata/__init__.py 第 8 行就是 `import email`
+        #   → 排掉它 = 所有走 Shell COM 的玩法一进就 ModuleNotFoundError。
+        # 源码运行不暴露，只有冻结包会炸，而且 --selftest 只 import 不调用，也是绿的。
+        # 代价实测 +178,724 B（0.9%），换掉一次「用户一进游戏就崩」。
+        'http', 'html', 'xml', 'xmlrpc',
         'imaplib', 'poplib', 'smtplib', 'ftplib', 'telnetlib', 'nntplib', 'socketserver',
         'curses', 'lib2to3', 'idlelib', 'turtle', 'turtledemo', 'tkinter.test',
         # 未安装 / 未使用的第三方

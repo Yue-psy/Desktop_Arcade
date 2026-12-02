@@ -13,7 +13,16 @@
 4. 调 ``tools/gen_version_info.py`` 生成 ``build/version_info.txt``；
 5. 用 ``DIG_VERSION`` / ``DIG_VERSION_INFO_FILE`` 环境变量喂给 spec 跑 PyInstaller；
 6. 校验产物存在，并把 EXE 的完整性级别设回 Medium；
-7. 打印大小与 SHA-256。
+7. **冒烟**：用子进程跑一次新产物，做一次真实 COM 调用（``exe --smoketest``），
+   区分「这台机器没有桌面」与「包里缺模块」——后者让构建失败；
+8. 打印大小与 SHA-256。
+
+关于第 7 步（这道闸门是补出来的，别删）：``--selftest`` 只做 ``__import__``，
+只能发现静态 import 图里的缺失。comtypes 的包装模块是**运行时现场生成**的
+（``_generate._create_module`` → ``importlib`` → ``importlib.metadata``
+→ ``import email``），静态分析天然看不见。历史事故：spec 的 ``excludes``
+排掉了 ``email``，54 模块自检全绿，一进玩法就 ``ModuleNotFoundError``。
+**结论：excludes 只能靠「真跑一遍」验证，不能靠 import 自检。**
 
 关于 tkinter 的坑：本机自带的便携版 Python 3.13 **没有 tkinter**，
 PyInstaller 会打出一个「双击闪退」的 exe。第 1 步会主动验证并给出可复制的修复命令，
@@ -23,11 +32,13 @@ PyInstaller 会打出一个「双击闪退」的 exe。第 1 步会主动验证�
 
     python build.py                 # 完整构建
     python build.py --skip-deps     # 依赖已就绪，跳过 pip install
+    python build.py --strict-smoke  # 冒烟「连不上桌面」也算失败（有交互桌面的 CI 用）
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -42,6 +53,15 @@ DIST_DIR = REPO / 'dist'
 REQUIREMENTS = REPO / 'requirements-build.txt'
 VERSION_INFO = BUILD_DIR / 'version_info.txt'
 ASSETS = REPO / 'assets'
+
+# 冒烟：新产物 + 报告文件 + 超时（onefile 首次解包要几秒，留足余量）。
+SMOKE_REPORT = BUILD_DIR / 'smoketest.json'
+SMOKE_TIMEOUT = 180
+
+# 冒烟结论三分类。刻意不用 bool：要能区分「通过」「环境跳过」「包坏了」。
+SMOKE_OK = 'ok'
+SMOKE_NO_DESKTOP = 'no-desktop'
+SMOKE_BROKEN = 'broken'
 
 TKINTER_HELP = (
     '当前解释器没有 tkinter，打包出来的 exe 会双击闪退。\n'
@@ -163,7 +183,11 @@ def run_pyinstaller(version: str) -> Path:
     # 与 spec 里的 exe_name 必须一致：带版本后缀（下载分发时靠文件名区分版本）。
     exe = DIST_DIR / f'DeskArcade-{version}-win-x64.exe'
     if not exe.is_file():
-        fail(f'打包完成但未找到预期产物: {exe}')
+        fail(f'打包完成但未找到预期产物: {exe}\n'
+             '文件名必须含版本号（EXE_PATTERN 的版本段是可选的，丢了不会报错，'
+             '所以这里必须硬校验）。')
+    if version not in exe.name:
+        fail(f'产物名缺少版本段: {exe.name}（期望包含 {version}）。')
     return exe
 
 
@@ -215,6 +239,106 @@ def verify_frozen(exe: Path) -> None:
     print('    自检通过：tkinter / Pillow / pywin32 / comtypes / dib.* 全部可导入。')
 
 
+def read_smoke_report(path: Path) -> dict:
+    """读产物写的冒烟报告；读不到就给空字典（判定见 ``classify_smoke``）。"""
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def classify_smoke(returncode: int, payload: dict, output: str = '') -> str:
+    """把冒烟结果分成三类。纯函数，单测直接打（见 ``tests/test_build_gate.py``）。
+
+    * ``ok``：COM 全链路可用，产物「能玩」；
+    * ``no-desktop``：这台机器连不上桌面（CI / 服务会话 / 桌面替代软件），
+      既不证明能玩、也不证明包坏 —— 只警告，不判构建失败；
+    * ``broken``：缺模块或代码出错，**必须让构建失败**。
+
+    优先级刻意写成「缺模块证据最高」：哪怕退出码看起来像环境问题，只要产物输出
+    或报告里出现 ``No module named``，一律按包坏了处理 —— 上一次的假绿灯就是
+    这么来的，不能靠退出码自证清白。
+    """
+    blob = f'{output}\n{payload.get("detail", "")}'
+    if payload.get('reason') == 'missing_module' or 'No module named' in blob:
+        return SMOKE_BROKEN
+    if returncode == 0:
+        return SMOKE_OK
+    if returncode == 2 and payload.get('reason') in (None, '', 'no_desktop'):
+        return SMOKE_NO_DESKTOP
+    return SMOKE_BROKEN
+
+
+def _smoke_fail(exe: Path, reason: str, extra: str = '') -> 'NoReturn':  # noqa: F821
+    """醒目地宣告「这个包不能交付」：不删产物，非 0 退出。"""
+    line = '!' * 76
+    print(f'\n{line}', file=sys.stderr)
+    print('!! 冒烟失败：这个包不能交付（产物已保留，没有删除）', file=sys.stderr)
+    print(line, file=sys.stderr)
+    print(f'原因: {reason}', file=sys.stderr)
+    if extra.strip():
+        print('\n产物输出：', file=sys.stderr)
+        print(extra.strip(), file=sys.stderr)
+    print('\n产物: ' + str(exe), file=sys.stderr)
+    print('复现（手动跑一次同一条探针）：', file=sys.stderr)
+    print(f'    "{exe}" --smoketest "{SMOKE_REPORT}"', file=sys.stderr)
+    print(f'报告: {SMOKE_REPORT}', file=sys.stderr)
+    fail('冒烟未通过 —— 构建失败。')
+
+
+def smoke_test(exe: Path, *, strict: bool) -> str:
+    """用子进程跑一次新产物，做一次**真实 COM 调用**，证明「这包能玩」。
+
+    与 ``--selftest`` 的区别是本质的：后者只 ``__import__``，而 comtypes 的包装
+    模块是运行时现场生成的（``importlib`` → ``importlib.metadata`` → ``import email``），
+    ``excludes`` 误伤它时自检完全看不见。这道闸门补的就是那个盲区。
+
+    ``strict=True`` 时，「连不上桌面」也按失败处理（用于有交互桌面的 CI）。
+    """
+    step('冒烟：用新产物真跑一次桌面 COM 调用（exe --smoketest）')
+    print('    验证的是「这包能不能玩」，不是「这包能不能 import」。')
+    try:
+        SMOKE_REPORT.unlink()
+    except OSError:
+        pass  # 旧报告删不掉不算错：判定前会核对返回码与报告内容
+    try:
+        result = subprocess.run(
+            [str(exe), '--smoketest', str(SMOKE_REPORT)],
+            text=True, errors='replace', capture_output=True, timeout=SMOKE_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        _smoke_fail(exe, f'冒烟超时（{SMOKE_TIMEOUT}s 未返回），产物可能卡在启动阶段。')
+    except OSError as error:
+        _smoke_fail(exe, f'无法运行冒烟：{error}')
+
+    output = '\n'.join(part for part in (result.stdout, result.stderr) if part).strip()
+    payload = read_smoke_report(SMOKE_REPORT)
+    verdict = classify_smoke(result.returncode, payload, output)
+    detail = str(payload.get('detail', '')).strip()
+
+    if verdict == SMOKE_OK:
+        if payload.get('ok'):
+            print(f'    冒烟通过：{detail.splitlines()[0]}')
+            print('    win32com 动态派发 / comtypes 现场生成包装 / IFolderView2 vtable 全部可用。')
+        else:
+            print('    [注意] 退出码为 0，但没读到冒烟报告；仅凭退出码判定通过。')
+        return verdict
+
+    if verdict == SMOKE_NO_DESKTOP:
+        print('    [跳过] 当前会话连不上 Windows 桌面，冒烟未验证（不是通过）。')
+        print('    这通常意味着：CI 服务会话、远程无桌面、或使用了桌面替代软件。')
+        print('    影响: 本产物「能不能玩」**没有被验证**，交付前请在有桌面的机器上手动跑一次：')
+        print(f'          "{exe}" --smoketest "{SMOKE_REPORT}"')
+        if strict:
+            _smoke_fail(exe, '冒烟连不上桌面，且已指定 --strict-smoke。', output)
+        print('    想让这种情况直接失败，加 --strict-smoke。')
+        return verdict
+
+    _smoke_fail(exe, f'冒烟判定为「包坏了」（返回码 {result.returncode}，原因 '
+                     f'{payload.get("reason", "未知")}）。', output or detail)
+
+
 def report(exe: Path, version: str) -> None:
     digest = hashlib.sha256(exe.read_bytes()).hexdigest()
     size = exe.stat().st_size
@@ -230,6 +354,8 @@ def main(argv=None) -> int:
     parser.add_argument('--skip-deps', action='store_true', help='跳过创建 .venv 与安装依赖')
     parser.add_argument('--strict-integrity', action='store_true',
                         help='完整性标签设置失败时按构建失败处理（CI 用）')
+    parser.add_argument('--strict-smoke', action='store_true',
+                        help='冒烟「连不上桌面」也按构建失败处理（有交互桌面的 CI 用）')
     args = parser.parse_args(argv)
 
     if os.name != 'nt':
@@ -242,9 +368,15 @@ def main(argv=None) -> int:
     exe = run_pyinstaller(version)
     verify_frozen(exe)
     tagged = normalize_integrity(exe, strict=args.strict_integrity)
+    # 冒烟放在最后一步：验的必须是**即将交付的那一个文件**（完整性标签已设好）。
+    smoke = smoke_test(exe, strict=args.strict_smoke)
     report(exe, version)
     if not tagged:
-        print('\n[注意] 产物已生成且自检通过，但完整性标签未确认 —— 见上方说明。')
+        print('\n[注意] 产物已生成且冒烟完成，但完整性标签未确认 —— 见上方说明。')
+    if smoke == SMOKE_NO_DESKTOP:
+        print('\n[注意] 冒烟未能验证「能不能玩」（当前会话连不上桌面）。')
+        print('       这不等于通过：交付前请在有桌面的机器上跑一次 '
+              f'"{exe.name}" --smoketest。')
     return 0
 
 
