@@ -14,7 +14,7 @@
 | 排名 / 排行榜 / 自动更新 / 成绩卡 | 已**物理删除**（5 个模块 + 4 个测试 + 3 个数据文件），程序零网络 |
 | 打包 | 上游 `build.ps1` 需要 `pwsh` 7，本机没有；已替换为纯 Python 的 `build.py`（+ `build.bat` 双击入口） |
 | 环境 | 本机自带 Python **缺 tkinter**，必须用 uv 拉取的 3.13.18；三个依赖均已装好并验证 |
-| 测试 | `python -m unittest discover -s tests -t .` → **205 tests**（底座 103 + 图标 7 + 钓鱼 67 + 冒烟闸门 28；`test_toolbar` 1 条为本机热键被占用，见 10.1） |
+| 测试 | `python -m unittest discover -s tests -t .` → **210 tests**（底座 103 + 图标 7 + 钓鱼 72 + 冒烟闸门 28；`test_toolbar` 1 条为本机热键被占用，见 10.1） |
 
 三条不可动摇的工程红线：
 
@@ -167,7 +167,7 @@ desktop-icon-games/
 | 启动器 `dib/launcher.py` | ❌ 永不 | ❌ | ❌ | ❌ | ❌ |
 | 台球 `dib/ui.py` | ✅ | ✅ `overlay_only=True` | ✅ `apply()`（±4/±18 的小偏移） | ✅ 关窗路径 | ✅ |
 | 钓鱼 v0.1.0（影子模式） | ✅ | ✅ `overlay_only=True` | ❌ 禁止 | ✅ 关窗路径 | ✅ |
-| **钓鱼 v2（C 方案）** | ✅ | ✅ `overlay_only=False`（自动排列开着时降级回 `True`） | ✅ **只经 `LayoutSession.place()`**，主线程每帧一次 | ✅ 关窗路径，失败**拒绝退出** | ✅ **生命线** |
+| **钓鱼 v2（C 方案）** | ✅ | ✅ `overlay_only=False`（**关不掉排列**或主屏摆不下时才降级回 `True`，见 7.6.3） | ✅ **只经 `LayoutSession.place()`**，主线程每帧一次 | ✅ 关窗路径，失败**拒绝退出** | ✅ **生命线** |
 | 看门狗 `dib/watchdog.py` | ✅ 只在父进程消失后 | ❌ | ❌（只走 `restore()`） | ✅ | — |
 
 **为什么 v0.1.0 的影子模式也要 `begin()`**：它做三件事，代价却几乎为零。
@@ -438,7 +438,7 @@ icacls dist\DeskArcade-0.1.0-win-x64.exe /setintegritylevel M
 | 7 | 版本资源四字段 | `GetFileVersionInfo`：产品名 / 内部名 / 原始文件名 / 版本 | 文件名与原始文件名打架 |
 | 8 | 完整性标签 | `icacls <exe>` 无 `Mandatory Label\Low` 行，或明确记录降级原因 | 双击毫无反应 |
 | 9 | 产物对应哪个提交 | `git status` 干净 + 记下 HEAD；确认构建期间没有别人同时打包 | 产物与 HEAD 不匹配（上一轮的同类问题） |
-| 10 | 测试 | `unittest discover` = **189 条**；若 `test_toolbar` 那一条失败，必须附上 `RegisterHotKey` 返回 1409 的独立证据（见 10.1），**不能默认「是偶发」** | 代码回归被环境噪音掩盖 |
+| 10 | 测试 | `unittest discover` = **210 条**（v0.1.0 时为 189，钓鱼 v2 增到 210）；若 `test_toolbar` 那一条失败，必须附上 `RegisterHotKey` 返回 1409 的独立证据（见 10.1），**不能默认「是偶发」** | 代码回归被环境噪音掩盖 |
 
 > 这张表里 3、4、5 三条是「真跑」，不是「真 import」。第 3 条已经自动化进 `build.py`；
 > 4、5 两条暂时只能人工 —— 把它们写进清单而不是写进脚本，是因为真跑玩法要抢占鼠标与
@@ -762,13 +762,19 @@ pyinstaller-6.22.3-py3-none-win_amd64.whl
 ```python
 session = LayoutSession(ShellDesktop(), runtime_directory() / 'layout.json')
 session.restore()                                # 先清残留
-session.begin(overlay_only=degraded)             # v2：默认 False＝本进程真的拥有图标处置权
+session.begin(overlay_only=False)                # v2：本进程真的拥有图标处置权
 watchdog = spawn_watchdog(session.snapshot['session_id'])   # v2 起这条是生命线，不是保险
 ...
 session.place(positions)                         # v2：主线程每帧一次，绝对坐标
 ...
 session.restore()                                # 退出前必须成功；失败就拒绝退出
 ```
+
+**降级顺序（v2 定稿）**：`begin(overlay_only=False)` 内部会 `set_flags(ARRANGE_MASK, 0)`
+再复查，**能关就正常玩**（Windows 默认的「将图标与网格对齐」也是这么被关掉的）；
+只有两种情形才降级成影子模式 —— ① 关不掉，抛 `ArrangeLocked`；② 主屏工作区装不下一行图标。
+早先「读到 arrange 就降级」的写法是错的：台球一直靠这条路正常跑，钓鱼没有理由放弃它，
+否则这个玩法在默认配置下对绝大多数用户压根不会出现。
 
 崩溃时看门狗同样会跑 `restore()`：v2 下它会**真的把图标搬回去**（`overlay_only=False`），
 这也是「`taskkill /F` 之后桌面一位不差」唯一的实现方式。
@@ -788,15 +794,13 @@ dib/games/fishing/
 对应注册表条目（已在 `dib/games/__init__.py` 里，等模块落地即自动点亮）：
 
 ```python
-GameSpec(id='fishing', title='钓鱼', subtitle='只读图标，零位移，最安全的解压玩法',
+GameSpec(id='fishing', title='钓鱼', subtitle='图标沉进水里当鱼，钓上来再放回原位',
          accent='#7cc6ff', entry='dib.games.fishing:main', touches_icons=False)
 ```
 
-> **v2 遗留（待产品确认，本轮没动）**：`subtitle` 里的「零位移」在 v2 下已经不准确了。
-> 卡片文案属于产品口径，改它要连带改 `dib/games/__init__.py`（本轮明确不许碰）与
-> `tests/test_games_registry.py` 里那句注释，所以只登记不改。
+> 副标题已随 v2 更新（原「只读图标，零位移」是影子模式的说法）。
 > `touches_icons=False` 保持不动：它的语义是「**退出后**桌面一位不差」，
-> 与 v2 的还原承诺一致。
+> 与 v2 的还原承诺一致 —— 局中搬走图标不算「碰」，退出没还原才算。
 
 ### 7.4 稀有度规则（按显示名扩展名，**大小写不敏感**）
 
@@ -868,6 +872,28 @@ v0.1.0 的安全模型是「**不写坐标**」。v2 推翻了它 —— 图标�
 | 守卫重写 | `WriteChannelRedLineTests`：`move` / `set_flags` / `SelectAndPositionItems` 全包禁名；`place` / `apply` 只许出现在 `__init__.py` 且接收者必须是 session。**新增正控测试** `test_the_guard_actually_catches_a_bypass`：把 7 种绕过写法逐个喂给守卫，必须全部报错 —— 否则「加完新入口、守卫还绿着」的漏洞会原样保留 |
 | 还原保证测试 | `RestoreGuaranteeTests`：纯内存假桌面 + 45 个图标 → `place()` 搬到 y+600 的水带 → `restore()` → 坐标与顺序**逐项相同**、`missing=0`、flags 复原；另加「搬到一半分辨率变化 → `PendingRecovery` 且快照仍在、`active` 仍为 True」 |
 | 文档同步 | 本节 + 7.1/7.2/7.3/7.5 + 5.4 备注 + 9 节验收记录 |
+
+#### 7.6.3 降级判据修正：**先关排列，关不掉才降级**
+
+第一版把「`get_flags() & ARRANGE_MASK` 为真」直接当成「降级」，后果是这个玩法在
+**Windows 默认设置**（「将图标与网格对齐」开着）下永远只是影子模式 —— 玩家看不到图标进水。
+而台球一直靠 `LayoutSession.begin()` 里的 `set_flags(ARRANGE_MASK, 0)` + 复查正常跑，
+退出时 `restore()` 把 `snapshot['flags']` 原样写回。钓鱼没有理由放弃这条已验证的路。
+
+现在：
+
+| 情形 | 行为 |
+| --- | --- |
+| 排列位能被清掉 | `begin(overlay_only=False)`，正常玩；退出时 `restore()` 写回原 flags |
+| 排列位清不掉（第三方桌面工具锁了视图标志） | `begin()` 抛 `ArrangeLocked`（`RuntimeError` 子类，台球侧行为不变）→ 就地重开 `overlay_only=True`，降级成影子模式，面板提示一行 |
+| 主屏工作区装不下一行图标 | 直接 `overlay_only=True` + `fallback_band()` 窄水带 |
+
+配套修掉一个连带 bug：`begin()` 半途失败时原来调 `self.restore()`，而 restore 会**真的全量
+`move()` 一次**（那时坐标一个都还没动）。在「排列锁住」的机器上这些写入会被 Shell 吸回，
+restore 的复核随即失败、抛 `PendingRecovery`，把真正的原因（关不掉排列）盖成一句更吓人的
+「桌面位置未完全恢复」，而且降级分支再也接不住。现在改成 `abandon()`：**没写过坐标就只收尾、
+不 move**；已经写过坐标还调用 `abandon()` 直接 `RuntimeError` 拒绝（那种情况必须 restore）。
+`LayoutSession.wrote` 是这条互锁的开关，`apply()` / `place()` 真正写成功才置 True。
 
 `place()` 为什么能和 `apply()` 并存（而不是把 `apply()` 的边界放宽）：
 `apply()` 的 `-4 ≤ dx ≤ 4 / -4 ≤ dy ≤ 18` 是台球验证过的**位移安全区**，
@@ -953,14 +979,20 @@ v0.1.0 的安全模型是「**不写坐标**」。v2 推翻了它 —— 图标�
 - [x] **`taskkill /F` → 看门狗还原**（原来挂在「未验证」第 4 条，现已实测）：
       杀掉前进水带 48/48 → 强杀后进程内的 `restore()` 必然没机会跑 → 看门狗把 48 个图标
       全部搬回原位，**位移 0、丢失 0**，journal `active=False`
-- [x] **默认配置（对齐到网格开着）下降级正确** —— 日志
-      `fishing degraded to shadow mode: arrange=True reason=-`；运行中位移 **0/48**；
-      journal `overlay_only=True`；退出码 0；退出后位移 0、丢失 0、`active=False`。
-      即：玩家不改桌面设置时，游戏**一个坐标都不写**
-- [x] **单测**：`tests/test_fishing_rules.py` **67 条**全绿（v0.1.0 是 51 条）；
+- [x] **默认配置（对齐到网格开着，`0x40200224`）下自己关排列，正常玩** ——
+      这是 7.6.3 修正后的口径，**不再降级**：日志无 `degraded to shadow mode`、
+      `degraded=False`、`band=(8,888,1912,1032) rows=2 columns=34 capacity=68`；
+      **48/48 进水带、水带外 0**；运行中 `flags=0x40200220`（游戏自己把排列位关掉了）；
+      退出后位移 0、丢失 0、退出码 0、**flags 精确写回 `0x40200224`**、`active=False`。
+      验收脚本**全程没有替游戏改 flags**（早先那版是脚本先清位再跑，等于替被测对象作弊）
+- [x] **降级路径仍然正确**（`ArrangeLocked` / 工作区太小）：真机上用「锁住排列」无法模拟，
+      由 `ArrangeLockedTests` 4 条单测覆盖：能清就正常玩且退出写回 flags、锁住则抛
+      `ArrangeLocked`、锁住时**一个坐标都不写**（连「搬回原位」那次 move 也不发生）、
+      失败的 begin 不留 active journal（降级能就地重开）
+- [x] **单测**：`tests/test_fishing_rules.py` **72 条**全绿（v0.1.0 是 51 条）；
       新增重点：`RestoreGuaranteeTests`（45 图标搬 600px 后逐字还原、
-      分辨率变化时保留快照）与 `WriteChannelRedLineTests`（含**正控**，证明守卫
-      真的会抓 `place`/`move` 绕过）
+      分辨率变化时保留快照）、`ArrangeLockedTests`、`WriteChannelRedLineTests`
+      （含**正控**，证明守卫真的会抓 `place`/`move` 绕过）
 
 - [x] 品牌图标代码生成并通过逐尺寸客观验收：7 档 ICO 每档均满足
       「色数 = 3（透明/底色/白）+ 白色连通域 = 3（三块不粘连）」；
