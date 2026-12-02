@@ -68,7 +68,9 @@
 """
 from __future__ import annotations
 
+import io
 import math
+import struct
 import sys
 from pathlib import Path
 
@@ -80,6 +82,7 @@ ICO_PATH = ASSETS / 'desk-arcade.ico'
 
 MASTER_SIZE = 1024
 ICO_SIZES = (16, 24, 32, 48, 64, 128, 256)
+PNG_MIN_SIZE = 256      # ≥ 这个尺寸的档位用 PNG 编码（Windows 官方推荐）
 
 BACKGROUND = (0x2B, 0x34, 0x40, 255)  # 深灰蓝
 BLOCK = (255, 255, 255, 255)          # 纯白
@@ -292,6 +295,83 @@ def verify(size: int, frame: Image.Image) -> str:
     return f'{summary}  倾斜=量化丢失（像素预算下限，符合预期）'
 
 
+def _ico_entries(data: bytes):
+    """把一段 ICO 字节拆成 [(宽, 高, 载荷字节)]，用来做编码格式混搭。"""
+    reserved, kind, count = struct.unpack('<HHH', data[:6])
+    if reserved != 0 or kind != 1:
+        raise SystemExit(f'不是合法的 ICO：reserved={reserved} type={kind}')
+    entries = []
+    for index in range(count):
+        base = 6 + index * 16
+        width, height, _colours, _res, _planes, _bits, size, offset = struct.unpack(
+            '<BBBBHHII', data[base:base + 16])
+        entries.append((width or 256, height or 256, data[offset:offset + size]))
+    return entries
+
+
+def write_ico(path: Path, frames):
+    """写多尺寸 ICO：小尺寸用 BMP、256 用 PNG 的**混合编码**。
+
+    为什么要混搭（这里踩过一次）：
+
+    * Pillow 的 ``bitmap_format='bmp'`` 会把 256×256 也写成裸 DIB，
+      单这一条就 262,184 B —— 整份 ico 361 KB。体积倒是其次（exe 20 MB 量级），
+      关键是 256×256 用 PNG 才是 Windows 官方推荐做法，裸 DIB 在部分工具/旧系统上
+      读不出来，会表现为「大图标视图空白」。
+    * 干脆全用 PNG 只要 3 KB，但小尺寸用 PNG 对老 shell 是没必要的风险。
+
+    所以取通行做法：**≤128 用 BMP（兼容性最好），256 用 PNG（体积小、官方推荐）**。
+    实现上不手搓 DIB（AND 掩码那部分很容易写错），而是让 Pillow 分别产出两种编码，
+    再把各自正确的载荷按尺寸挑出来重组目录 —— 编码仍由 Pillow 负责，只有拼装是我们做的。
+    """
+    buffers = []
+    for format_name in ('bmp', 'png'):
+        handle = io.BytesIO()
+        frames[-1].save(
+            handle, format='ICO',
+            sizes=[(size, size) for size in ICO_SIZES],
+            append_images=frames,
+            bitmap_format=format_name,
+        )
+        buffers.append(_ico_entries(handle.getvalue()))
+
+    # index 0 = all-BMP, index 1 = all-PNG；两张表尺寸顺序一致。
+    chosen = []
+    for (width, height, bmp), (_w, _h, png) in zip(buffers[0], buffers[1]):
+        payload = png if width >= PNG_MIN_SIZE else bmp
+        chosen.append((width, height, payload))
+
+    header = struct.pack('<HHH', 0, 1, len(chosen))
+    offset = 6 + 16 * len(chosen)
+    directory = []
+    for width, height, payload in chosen:
+        directory.append(struct.pack(
+            '<BBBBHHII',
+            0 if width >= 256 else width,   # 256 必须写 0
+            0 if height >= 256 else height,
+            0, 0, 1, 32, len(payload), offset,
+        ))
+        offset += len(payload)
+    path.write_bytes(header + b''.join(directory) + b''.join(p[2] for p in chosen))
+
+
+def describe_ico(path: Path):
+    """读回产物做结构验收，返回每档的编码格式摘要。"""
+    data = path.read_bytes()
+    rows = []
+    for index, (width, height, payload) in enumerate(_ico_entries(data)):
+        if width != height or width not in ICO_SIZES:
+            raise SystemExit(f'{path.name} 第 {index} 档尺寸异常：{width}×{height}')
+        fmt = 'PNG' if payload[:4] == b'\x89PNG' else 'BMP'
+        expected = 'PNG' if width >= PNG_MIN_SIZE else 'BMP'
+        if fmt != expected:
+            raise SystemExit(f'{path.name} {width}px 编码是 {fmt}，期望 {expected}')
+        rows.append(f'{width}:{fmt}/{len(payload) // 1024 or 1}KB')
+    if len(rows) != len(ICO_SIZES):
+        raise SystemExit(f'{path.name} 只有 {len(rows)} 档，期望 {len(ICO_SIZES)} 档')
+    return ' '.join(rows)
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     preview = '--preview' in argv
@@ -305,14 +385,17 @@ def main(argv=None) -> int:
     frames = [render(size) for size in ICO_SIZES]
     for size, frame in zip(ICO_SIZES, frames):
         print(verify(size, frame))
-    master.save(
-        ICO_PATH,
-        format='ICO',
-        sizes=[(size, size) for size in ICO_SIZES],
-        append_images=frames,
-        bitmap_format='bmp',
-    )
-    print(f'wrote {ICO_PATH.name} ({", ".join(f"{s}×{s}" for s in ICO_SIZES)}, {ICO_PATH.stat().st_size} B)')
+    write_ico(ICO_PATH, frames)
+    print(f'wrote {ICO_PATH.name} ({", ".join(f"{s}×{s}" for s in ICO_SIZES)}, '
+          f'{ICO_PATH.stat().st_size} B)')
+    print(f'ico 编码：{describe_ico(ICO_PATH)}')
+
+    # 顺手确认 Pillow 能把产物读回来，且每一档尺寸都在 —— 防止拼装出错。
+    with Image.open(ICO_PATH) as check:
+        sizes = sorted(check.ico.sizes())
+    missing = [size for size in ICO_SIZES if (size, size) not in sizes]
+    if missing:
+        raise SystemExit(f'{ICO_PATH.name} 读回后缺档：{missing}（实际 {sizes}）')
 
     if preview:
         for size in (16, 32):
