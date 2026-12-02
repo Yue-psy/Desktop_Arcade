@@ -1,5 +1,5 @@
 @echo off
-rem Run Desktop Icon Arcade (launcher) from source using the local virtual environment.
+rem Run DeskArcade (launcher) from source using the local virtual environment.
 rem Keep this file ASCII-only: cmd.exe decodes batch files with the console code
 rem page before any chcp switch takes effect, so UTF-8 Chinese text can corrupt
 rem the block syntax on non-UTF-8 consoles.

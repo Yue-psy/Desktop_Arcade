@@ -3,7 +3,7 @@
 替代上游的 ``build.ps1``（该脚本硬性要求 PowerShell 7 / ``pwsh``，本机没有）。
 本脚本只用 Python 标准库 + 已装好的 PyInstaller，等价于：
 
-    python -m PyInstaller --noconfirm --distpath dist --workpath build/pyinstaller DesktopIconGames.spec
+    python -m PyInstaller --noconfirm --distpath dist --workpath build/pyinstaller DeskArcade.spec
 
 流程与上游保持一致，避免产物出现意外差异：
 
@@ -36,7 +36,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent
 VENV_DIR = REPO / '.venv'
 VENV_PY = VENV_DIR / 'Scripts' / 'python.exe'
-SPEC = REPO / 'DesktopIconGames.spec'
+SPEC = REPO / 'DeskArcade.spec'
 BUILD_DIR = REPO / 'build'
 DIST_DIR = REPO / 'dist'
 REQUIREMENTS = REPO / 'requirements-build.txt'
@@ -137,7 +137,7 @@ def generate_version_resource(version: str) -> None:
 
 def run_pyinstaller(version: str) -> Path:
     step('运行 PyInstaller（单文件、窗口程序）')
-    icon = ASSETS / 'desktop-icon-billiards.ico'
+    icon = ASSETS / 'desk-arcade.ico'
     if not icon.is_file():
         fail(f'图标资源缺失: {icon}')
     if not SPEC.is_file():
@@ -160,7 +160,7 @@ def run_pyinstaller(version: str) -> Path:
     )
     if result.returncode != 0:
         fail(f'PyInstaller 打包失败（退出码 {result.returncode}）。')
-    exe = DIST_DIR / f'DesktopIconGames-{version}-win-x64.exe'
+    exe = DIST_DIR / 'DeskArcade.exe'
     if not exe.is_file():
         fail(f'打包完成但未找到预期产物: {exe}')
     return exe
@@ -225,14 +225,14 @@ def report(exe: Path, version: str) -> None:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description='打包桌面图标游戏厅（Windows x64 单文件 exe）。')
+    parser = argparse.ArgumentParser(description='打包桌面游乐场（Windows x64 单文件 exe）。')
     parser.add_argument('--skip-deps', action='store_true', help='跳过创建 .venv 与安装依赖')
     parser.add_argument('--strict-integrity', action='store_true',
                         help='完整性标签设置失败时按构建失败处理（CI 用）')
     args = parser.parse_args(argv)
 
     if os.name != 'nt':
-        fail('桌面图标游戏厅只支持 Windows x64，请在 Windows 10/11 上运行 build.py。')
+        fail('桌面游乐场只支持 Windows x64，请在 Windows 10/11 上运行 build.py。')
 
     ensure_venv(args.skip_deps)
     install_dependencies(args.skip_deps)

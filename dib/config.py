@@ -2,7 +2,7 @@
 
 合集化改造要点（详见 ``docs/COLLECTION_ARCHITECTURE.md``）：
 
-* 产品身份从「桌面图标台球」升级为「桌面图标游戏厅」，台球成为 7 款玩法之一；
+* 产品身份从「桌面图标台球」升级为「桌面游乐场」，台球成为 7 款玩法之一；
 * 全球排名与自动更新的服务端地址、开关常量已全部摘除，程序不再发起任何网络请求；
 * 上游作者 LXG 的版权与署名（``AUTHOR`` / ``CREDIT`` / ``UPSTREAM_*``）按 MIT 义务保留，
   ``overlay.py`` 桌面上的淡淡水印仍在使用它们。
@@ -21,9 +21,9 @@ if len(VERSION_PARTS) != 3 or any(part < 0 for part in VERSION_PARTS):
     raise RuntimeError(f'Invalid version: {VERSION!r}')
 
 # 产品身份。改名只需改这几行，构建产物名与单实例名会跟着变。
-PRODUCT_NAME = '桌面图标游戏厅'
-PRODUCT_NAME_EN = 'Desktop Icon Arcade'
-INTERNAL_NAME = 'DesktopIconGames'
+PRODUCT_NAME = '桌面游乐场'
+PRODUCT_NAME_EN = 'DeskArcade'
+INTERNAL_NAME = 'DeskArcade'
 
 # ---- 上游署名（MIT 义务，不得删除）-----------------------------------------
 AUTHOR = 'LXG'
@@ -42,14 +42,14 @@ WINDOW_TITLE = f'{PRODUCT_NAME} {VERSION}'
 
 BASE = Path(__file__).resolve().parent.parent
 ASSETS = BASE / 'assets'
-ICON_PATH = ASSETS / 'desktop-icon-billiards.ico'
+ICON_PATH = ASSETS / 'desk-arcade.ico'
 
 # 单实例守卫。DESKTOP_GUARD 是与「桌面蹦迪」共享的互斥体，名字不能改，
 # 否则两个程序会同时接管桌面图标层。
 DESKTOP_GUARD = r'Local\MusicRhythmNativeV2'
-MUTEX = r'Local\DesktopIconGames'
-VERSION_PROPERTY = 'DesktopIconGames.Version'
-EXE_PATTERN = r'DesktopIconGames-(\d+\.\d+\.\d+)-win-x64\.exe'
+MUTEX = r'Local\DeskArcade'
+VERSION_PROPERTY = 'DeskArcade.Version'
+EXE_PATTERN = r'DeskArcade(?:-(\d+\.\d+\.\d+)-win-x64)?\.exe'
 
 # Ctrl+Alt+X 停止当前玩法、还原桌面并退出。
 HOTKEY_ID = 0x5A32

@@ -1,4 +1,4 @@
-"""桌面图标游戏厅入口。
+"""桌面游乐场入口。
 
 一个可执行文件承担三种角色：
 
@@ -18,7 +18,7 @@ def _selftest() -> int:
     """自检：确认冻结包里的关键模块都能导入（含 tkinter / Pillow / pywin32 / comtypes）。
 
     不创建任何窗口，只靠退出码表达结果：0 = 通过，1 = 有导入失败。
-    用途：CI 与用户拿到 exe 后可用 ``DesktopIconGames-<ver>-win-x64.exe --selftest``
+    用途：CI 与用户拿到 exe 后可用 ``DeskArcade-<ver>-win-x64.exe --selftest``
     判断「打包是否完整」，比双击后闪退更容易排查。
 
     这份清单刻意覆盖 **运行时真正用到的模块**（不只是顶层包），因为 spec 里加了

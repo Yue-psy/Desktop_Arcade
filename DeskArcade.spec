@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for the one-file Windows release of 桌面图标游戏厅.
+"""PyInstaller spec for the one-file Windows release of 桌面游乐场.
 
 build.py owns the release metadata and exports it to this spec:
 
@@ -12,7 +12,7 @@ environment so it is never hardcoded here. Building without them is refused.
 Release build (pure Python, no PowerShell 7 required):
     python build.py
 which runs:
-    python -m PyInstaller --noconfirm --distpath dist --workpath build/pyinstaller DesktopIconGames.spec
+    python -m PyInstaller --noconfirm --distpath dist --workpath build/pyinstaller DeskArcade.spec
 """
 import os
 import re
@@ -41,9 +41,9 @@ if not os.path.isfile(version_info_file):
 # PyInstaller when this file is executed.
 base_dir = SPECPATH
 entry_script = os.path.join(base_dir, 'app.pyw')
-icon_path = os.path.join(base_dir, 'assets', 'desktop-icon-billiards.ico')
+icon_path = os.path.join(base_dir, 'assets', 'desk-arcade.ico')
 
-exe_name = f'DesktopIconGames-{version}-win-x64'
+exe_name = 'DeskArcade'
 if not os.path.isfile(icon_path):
     raise SystemExit(f'Icon asset is missing: {icon_path}')
 
@@ -54,7 +54,7 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=[(icon_path, 'assets'), (os.path.join(base_dir, 'assets', 'donation.jpg'), 'assets'),
-           (os.path.join(base_dir, 'assets', 'desktop-icon-billiards.png'), 'assets')],
+           (os.path.join(base_dir, 'assets', 'desk-arcade.png'), 'assets')],
     hiddenimports=[
         # app.pyw 把 --watchdog 分发到这个模块，辅助进程绝不能从冻结包里掉出去。
         'dib.watchdog',

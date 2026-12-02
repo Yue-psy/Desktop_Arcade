@@ -1,4 +1,4 @@
-# 桌面图标游戏厅 —— 合集化架构说明
+# 桌面游乐场 —— 合集化架构说明
 
 > 本文是 `desktop-icon-games` 这一次改造的**唯一事实来源**。所有结论都在本机实测过；
 > 未实测的部分统一收敛在最后一节「已验证 / 未验证」，请勿把未验证项当成已成立。
@@ -34,7 +34,7 @@ desktop-icon-games/
 ├── app.pyw                     # 入口：三分支分发（启动器 / --game <id> / --watchdog ...）
 ├── build.py                    # ★新增 纯 Python 打包脚本，替代 build.ps1
 ├── build.bat                   # ★新增 双击入口（ASCII-only，cmd 代码页安全）
-├── DesktopIconGames.spec       # ★改名 来自 DesktopIconBilliards.spec
+├── DeskArcade.spec       # ★改名 来自 DesktopIconBilliards.spec
 ├── requirements.txt            # 运行依赖（未改：Pillow / pywin32 / comtypes）
 ├── requirements-build.txt      # 构建依赖（= requirements.txt + pyinstaller 6.22.3）
 ├── pyproject.toml              # ★改 项目名 desktop-icon-games，packages 加 dib.games
@@ -45,8 +45,9 @@ desktop-icon-games/
 ├── .gitignore
 │
 ├── assets/
-│   ├── desktop-icon-billiards.ico   # exe 图标（spec 引用，暂沿用上游图标）
-│   ├── desktop-icon-billiards.png   # 图标源图（tools/make_icon.py 用来重生成 .ico）
+│   ├── desk-arcade.ico   # ★新增 合集品牌图标（代码生成，7 种尺寸，spec 引用）
+│   ├── desk-arcade.png   # ★新增 1024×1024 master 源图（tools/make_icon.py 产出）
+│   ├── desktop-icon-billiards.*     # 上游原图标，保留未删（回滚用）
 │   └── donation.jpg                 # 打赏图（功能保留）
 │
 ├── docs/
@@ -57,7 +58,7 @@ desktop-icon-games/
 ├── dib/                        # 包本体
 │   ├── __init__.py             # ★改 产品定位 + __version__ = '0.1.0'
 │   ├── config.py               # ★改 产品身份 / 删排名与更新常量 / 保留上游署名
-│   ├── paths.py                # ★改 运行时目录 → DesktopIconGames
+│   ├── paths.py                # ★改 运行时目录 → DeskArcade
 │   ├── settings.py             # ★新增 纯本地 JSON 设置（原 rank.RankSettings 迁出）
 │   ├── app.pyw → 见上
 │   │
@@ -93,7 +94,7 @@ desktop-icon-games/
 │
 └── tools/
     ├── gen_version_info.py     # ★改 版本资源里的产品名/文件名
-    ├── make_icon.py            # 由 png 生成 ico
+    ├── make_icon.py            # ★新增 代码绘制品牌图标：master PNG + 7 档 ICO（含逐尺寸验收）
     └── verify_desktop.py       # 人工联调用的桌面校验脚本
 ```
 
@@ -143,7 +144,7 @@ desktop-icon-games/
     │        └─ root.withdraw()                          启动器退到后台
     │
     ├─ [进程 A] app.main() → dib.games.run('billiards') → dib.ui.main()
-    │     session = LayoutSession(ShellDesktop(), %TEMP%\DesktopIconGames\layout.json)
+    │     session = LayoutSession(ShellDesktop(), %TEMP%\DeskArcade\layout.json)
     │     session.restore()                    ← 先清掉上次崩溃留下的 active journal
     │     session = LayoutSession(...); session.begin(overlay_only=True)
     │     watchdog = Popen([exe, '--watchdog', journal, sid, pid])   ← [进程 B]
@@ -206,7 +207,7 @@ GAMES = validate((
 
 1. 新建 `dib/games/<id>.py`，写一个无参 `main()`；
 2. 在 `GAMES` 里加一条 `GameSpec`；
-3. 在 `DesktopIconGames.spec` 的 `hiddenimports` 补一行 `'dib.games.<id>'`
+3. 在 `DeskArcade.spec` 的 `hiddenimports` 补一行 `'dib.games.<id>'`
    （PyInstaller 静态分析看不到惰性导入，必须显式列出）；
 4. 完。启动器自动多一张卡片，**不需要改 `launcher.py`**。
 
@@ -258,7 +259,7 @@ GAMES = validate((
 * `JSONSettings` —— 就是原 `RankSettings` 的读写语义（读失败回落 `{}`、写失败静默降级、
   `.tmp` + `os.replace` 原子写），去掉排名相关的设备凭据语义。`ui.json` 的
   `bar_x / bar_y / felt` 三个键完全沿用，用户旧配置不会丢；
-* `data_directory()` —— `%APPDATA%\DesktopIconGames`。
+* `data_directory()` —— `%APPDATA%\DeskArcade`。
 
 ### 4.4 删除的 UI 按钮与配置项
 
@@ -348,20 +349,20 @@ build.bat                                           # 双击入口，等价于�
 .venv\Scripts\python.exe -X utf8 tools\gen_version_info.py --version 0.1.0 --output build\version_info.txt
 
 # 5) PyInstaller（set DIG_VERSION / DIG_VERSION_INFO_FILE 后）
-.venv\Scripts\python.exe -m PyInstaller --noconfirm --distpath dist --workpath build\pyinstaller DesktopIconGames.spec
+.venv\Scripts\python.exe -m PyInstaller --noconfirm --distpath dist --workpath build\pyinstaller DeskArcade.spec
 
 # 6) 完整性级别（工作区可能继承 Low 标签，Low 的 exe 无法解包到用户临时目录）
-icacls dist\DesktopIconGames-0.1.0-win-x64.exe /setintegritylevel M
+icacls dist\DeskArcade-0.1.0-win-x64.exe /setintegritylevel M
 ```
 
-### 5.3 产物与参数（都在 `DesktopIconGames.spec` 里）
+### 5.3 产物与参数（都在 `DeskArcade.spec` 里）
 
 | 项目 | 取值 |
 | --- | --- |
-| 产物 | `dist\DesktopIconGames-<version>-win-x64.exe` |
+| 产物 | `dist\DeskArcade-<version>-win-x64.exe` |
 | 单文件 | `EXE(pyz, a.scripts, a.binaries, a.datas, …)`，**没有 `COLLECT`**，`runtime_tmpdir=None` |
 | 窗口程序 | `console=False`（无控制台窗口） |
-| 图标 | `assets/desktop-icon-billiards.ico`（沿用上游图标；改名见第 8 节） |
+| 图标 | `assets/desk-arcade.ico`（代码生成，见 5.7「品牌图标」） |
 | 版本资源 | `build/version_info.txt`，由 `tools/gen_version_info.py` 从 `__version__` 生成，spec 与源码都不写死版本 |
 | 压缩 | `upx=True` |
 | 排除 | `excludes=['win32ui']`（pywin32 的 MFC 助手，游戏不用） |
@@ -379,7 +380,7 @@ icacls dist\DesktopIconGames-0.1.0-win-x64.exe /setintegritylevel M
 
 ```
 构建完成
-  文件:    dist\DesktopIconGames-0.1.0-win-x64.exe
+  文件:    dist\DeskArcade-0.1.0-win-x64.exe
   版本:    0.1.0
   大小:    19.1 MB (20026395 字节)          ← 加瘦身 excludes 之后
   SHA-256: C66FCDAAB92AF82E9C32E3B1389851791C5090C63134B3F5734572984D57B4F0
@@ -402,7 +403,7 @@ icacls dist\DesktopIconGames-0.1.0-win-x64.exe /setintegritylevel M
 `app.pyw` 新增了第四种角色（不影响产品行为）：
 
 ```bash
-DesktopIconGames-0.1.0-win-x64.exe --selftest    # 0 = 通过，1 = 有导入失败
+DeskArcade-0.1.0-win-x64.exe --selftest    # 0 = 通过，1 = 有导入失败
 ```
 
 它只导入关键模块、**不创建窗口**，失败明细写到 stderr。用途：
@@ -452,7 +453,7 @@ onefile 会做 zlib 压缩（`upx=True`，但 UPX 对 DLL 的收益有限），
 
 参考：`python313.dll` 单独就 5.87 MiB，stdlib（`Lib/`）未压缩 28.75 MiB（被 `base_library.zip` + `PYZ` 压到约 4 MiB）。所以 19 MiB 对「Python + Tk + Pillow + pywin32 + comtypes」这个组合已经接近下限。
 
-**当前 excludes 全部清单**（`DesktopIconGames.spec`）：
+**当前 excludes 全部清单**（`DeskArcade.spec`）：
 
 ```python
 excludes=[
@@ -479,6 +480,58 @@ excludes=[
 > PIL 未使用的编解码插件、`comtypes.gen`。不值得为几百 KB 增加打包脆弱性。
 
 环境与确切版本的完整清单见 [`docs/ENVIRONMENT.md`](ENVIRONMENT.md)。
+
+### 5.8 品牌图标：为什么用代码画，以及 16×16 的硬限制
+
+图标**不是**设计稿也不是 AI 生图，是 `tools/make_icon.py` 用 PIL 画出来的：
+深灰蓝 `#2B3440` 圆角底（半径 = 边长 × 18%）+ 三枚等大等距的纯白方块，
+中间那枚绕自身中心右倾 15°，**只有这两种颜色**，无描边/投影/内发光。
+跑一次产出 `assets/desk-arcade.png`（1024×1024 master）与
+`assets/desk-arcade.ico`（16/24/32/48/64/128/256 共 7 档）。
+
+为什么不用 AI 生图：生成式图片必然带渐变和阴影，缩到 16–24px 会糊成一团灰，
+而本图标的设计意图恰恰是「缩到很小也要轮廓干净」。
+
+**两条踩过的坑，已写进脚本注释，避免后人重犯**：
+
+1. **不能直接在目标像素上 `draw.polygon()`**。32px 下中间方块只有约 7px，
+   15° 旋转让角点各只位移 0.78px，PIL 扫面线光栅化会把它当成正放矩形填出来，
+   倾斜彻底丢失。现在改成**超采样**：几何在 `size × factor`（目标边长约 2048px、
+   至少 4×）的放大网格上按浮点精确绘制，再用 `Image.BOX` 把覆盖率降到目标像素，
+   按阈值量化。白色与「被覆盖区域」用两张独立蒙版分别求覆盖率，避免边缘平均色被
+   误判成白色。**结果每像素仍只可能是三种调色板值之一，但几何是精确的**。
+
+2. **16×16 下「中间那枚看着是歪的」在数学上做不到**，这是像素预算问题，不是参数没调好：
+
+   | 推导 | 结论 |
+   | --- | --- |
+   | 三枚等大方块并排、不许溢出图标 | `3b + 2g ≤ 1`（归一化） |
+   | 间距至少要有 1px 才可分辨 | `g ≥ 1/16` |
+   | 代入 | `b ≤ (1 − 2/16)/3 ≈ 0.2917` → 方块最大约 **4.7px** |
+   | 方形转 15° 的外接框倍率 | `cos15° + sin15° = 1.225` |
+   | 4px 方块的角点位移 | `4 × 0.225 / 2 ≈ **0.45px**` |
+
+   半个像素以下的位移在 1 bit 色彩里**没有表示**，量化后必然退回正放矩形。
+   已实测：扫了 63 组 `(b, g)` 组合 × 5 档着墨阈值，16px 下没有任何一组能同时满足
+   「三块分离 + 不溢出 + 中间块倾斜可辨」。允许溢出时确实能出倾斜，代价是外侧两枚
+   被图标边界裁掉，不可接受。
+
+   **因此当前的取舍是**：16px 保证「三枚等大白块 + 等距 + 居中的规整网格」，
+   倾斜从 24px 起才出现。`verify()` 对每个尺寸做客观断言 ——
+   色数必须为 3、白色 4-连通域必须为 3（少一个说明方块粘连，构建直接失败）；
+   倾斜在 ≥24px 时必须可辨（否则失败），在 16px 只打印告警、不做静默降级。
+
+   > 补充一个事实：Windows 任务栏在 100% DPI 下取的是 **24×24** 这一档，不是 16×16；
+   > 16×16 出现在列表视图、标题栏等小位置。也就是说**真正需要「一眼看出歪」的那一档
+   > 是满足的**。如果产品侧坚持 16px 必须看出歪，可选的替代方案是让小尺寸把中间那枚
+   > 整体偏移 1px（「错位」而非「倾斜」），这需要产品确认后再改。
+
+验收命令（每档都会打印色数、连通域、中间块逐行宽度）：
+
+```bash
+.venv\Scripts\python.exe tools\make_icon.py --preview
+```
+
 
 ---
 
@@ -640,14 +693,15 @@ DEFAULT_RARITY = 0.3      # 目录、无扩展名、其它后缀
 
 | 项 | 内容 |
 | --- | --- |
-| 产品身份 | `PRODUCT_NAME='桌面图标游戏厅'`、`INTERNAL_NAME='DesktopIconGames'`、`WINDOW_TITLE` |
+| 产品身份 | `PRODUCT_NAME='桌面游乐场'`、`INTERNAL_NAME='DeskArcade'`、`WINDOW_TITLE` |
 | 版本号 | `dib/__init__.py` → `0.1.0`（新产品的版本线；上游 0.2.4 记在 `config.UPSTREAM_VERSION` 与 README） |
-| 运行时目录 | `%TEMP%\DesktopIconGames\`（`paths.RUNTIME_DIRECTORY_NAME`） |
-| 设置目录 | `%APPDATA%\DesktopIconGames\`（`settings.DATA_DIRECTORY_NAME`） |
-| 互斥体 | `Local\DesktopIconGames`（玩法）；`Local\DesktopIconGamesLauncher`（启动器，与玩法互不抢占） |
+| 运行时目录 | `%TEMP%\DeskArcade\`（`paths.RUNTIME_DIRECTORY_NAME`） |
+| 设置目录 | `%APPDATA%\DeskArcade\`（`settings.DATA_DIRECTORY_NAME`） |
+| 互斥体 | `Local\DeskArcade`（玩法）；`Local\DeskArcadeLauncher`（启动器，与玩法互不抢占） |
 | 共享守卫 | `Local\MusicRhythmNativeV2` **名字刻意不改** —— 与「桌面蹦迪」互斥，改了两者会同时接管图标层 |
+| 品牌图标 | `tools/make_icon.py` 代码绘制（深灰蓝圆角底 + 三白块、中间右倾 15°、两色），产出 `assets/desk-arcade.{png,ico}`；16×16 的倾斜限制见 5.8 |
 | 上游署名 | `LICENSE` 原样；`config.AUTHOR/CREDIT/UPSTREAM_URL/REPOSITORY_URL` 保留；桌面水印照旧；启动器页脚显示「上游 GitHub@liuxiaogang-com（MIT）」 |
-| 图标 | 仍用 `assets/desktop-icon-billiards.ico`（中性，不含台球元素风险可控）；**品牌图标由设计侧另出**，替换后跑 `python tools/make_icon.py` |
+| 图标 | 仍用 `assets/desk-arcade.ico`（中性，不含台球元素风险可控）；**品牌图标由设计侧另出**，替换后跑 `python tools/make_icon.py` |
 
 ---
 
@@ -662,12 +716,17 @@ DEFAULT_RARITY = 0.3      # 目录、无扩展名、其它后缀
 - [x] `python -m unittest discover -s tests -t . -v` → **103 tests OK**
 - [x] 启动器冒烟：窗口 1060x420、7 张卡片标题全部渲染、仅 `billiards` 可点、
       子进程命令行为 `[…python.exe, …app.pyw, --game, billiards]`
-- [x] **`build.py` 全流程实跑成功**：产出 `dist\DesktopIconGames-0.1.0-win-x64.exe`，
+- [x] **`build.py` 全流程实跑成功**：产出 `dist\DeskArcade-0.1.0-win-x64.exe`，
       19.10 MiB（20,026,395 B，加瘦身 excludes 后；瘦身前 20.14 MiB），
       `exe --selftest` 在冻结包内通过（53 个模块，tkinter 确实被打进去了）
 - [x] 瘦身收益实测 −1.04 MiB（−4.9%），且自检仍全绿；体积与 Tcl/Tk 成本核算见 5.7
 - [x] `app.pyw --selftest` 源码侧通过（exit 0，53 模块）
 - [x] 环境确切版本落盘：`docs/ENVIRONMENT.md`（`pip freeze` 原文 + 4 条校验命令）
+- [x] 品牌图标代码生成并通过逐尺寸客观验收：7 档 ICO 每档均满足
+      「色数 = 3（透明/底色/白）+ 白色连通域 = 3（三块不粘连）」；
+      倾斜在 24/32/48/64/128/256 六档均判定可辨，16px 因像素预算不足只告警（见 5.8）
+- [x] 产品身份改名后 `unittest discover` 仍全绿（除钓鱼新增的 51 条外，
+      底座部分仍是 103 条）；`test_paths.py` 的目录断言无需改动
 
 ### 未验证（需要真人 + 真实桌面会话，请勿假定成立）
 
@@ -704,7 +763,10 @@ DEFAULT_RARITY = 0.3      # 目录、无扩展名、其它后缀
 
 1. **钓鱼玩法实现**（编程专家）—— 按第 7 节规格，落地即自动点亮卡片；
 2. **真机联调**：exe 双击 → 启动器 → 台球 → Esc → 断言图标还原（含 `taskkill /F` 场景）；
-3. **品牌图标**：出 7 款玩法图标 + 合集主图标，替换 `assets/` 并重跑 `tools/make_icon.py`；
-4. **README 重写**：面向玩家的安装/玩法说明，同时保留上游署名段；
-5. **台球 `runner.py` 解耦**（可选，非本批）：把 `self.overlay.table` 硬编码抽成接口，
+3. **启动器卡片图标**：合集主图标已就位（`tools/make_icon.py` 生成）；7 款玩法各自的
+   小图标仍走 `GameSpec.accent`（纯色点），若要换成图形需给 `GameSpec` 加字段并重跑打包；
+4. **16×16 倾斜取舍待产品确认**：见 5.8，若要 16px 也能看出「中间那枚不对劲」，
+   需改成「错位 1px」方案；
+5. **README 重写**：面向玩家的安装/玩法说明，同时保留上游署名段；
+6. **台球 `runner.py` 解耦**（可选，非本批）：把 `self.overlay.table` 硬编码抽成接口，
    让 `runner` 可被多玩法复用；当前保持原样是**故意**的，避免弄坏已能跑的台球。

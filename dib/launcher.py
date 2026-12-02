@@ -1,4 +1,4 @@
-"""启动器：桌面图标游戏厅的卡片墙主界面。
+"""启动器：桌面游乐场的卡片墙主界面。
 
 设计要点（与 ``docs/COLLECTION_ARCHITECTURE.md`` 一一对应）：
 
@@ -26,7 +26,7 @@ from .panel import ACCENT, BG, CARD, FONT, MUTED, TEXT
 
 # 启动器自己的互斥体。刻意与 config.MUTEX 不同：
 # 玩法子进程要独占 config.MUTEX 才能接管桌面图标层。
-LAUNCHER_MUTEX = r'Local\DesktopIconGamesLauncher'
+LAUNCHER_MUTEX = r'Local\DeskArcadeLauncher'
 COLUMNS = 4
 POLL_MS = 250
 HOVER_BG = '#1d3531'
@@ -177,7 +177,7 @@ def main():
     if handle is None:
         root = tk.Tk()
         root.withdraw()
-        messagebox.showinfo(config.PRODUCT_NAME, '桌面图标游戏厅已经在运行了。', parent=root)
+        messagebox.showinfo(config.PRODUCT_NAME, '桌面游乐场已经在运行了。', parent=root)
         root.destroy()
         return
     root = tk.Tk()

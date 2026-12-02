@@ -21,7 +21,7 @@ from pathlib import Path
 
 # 目录名是产品的本地身份。与 paths.RUNTIME_DIRECTORY_NAME 保持一致，
 # 便于用户在一个地方清理残留。
-DATA_DIRECTORY_NAME = 'DesktopIconGames'
+DATA_DIRECTORY_NAME = 'DeskArcade'
 
 
 def data_directory() -> Path:

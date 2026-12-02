@@ -1,4 +1,4 @@
-"""桌面图标游戏厅：把 Windows 桌面当场地，用真实桌面图标当棋子的解压小游戏合集。
+"""桌面游乐场：把 Windows 桌面当场地，用真实桌面图标当棋子的解压小游戏合集。
 
 底座来自上游开源项目「桌面图标台球」（MIT，作者 LXG）：
 https://github.com/liuxiaogang-com/desktop-icon-billiards

@@ -125,10 +125,10 @@ setuptools==84.2.1
 
 | 用途 | 位置 | 常量 |
 | --- | --- | --- |
-| 运行时（布局 journal、诊断日志） | `%TEMP%\DesktopIconGames\` | `paths.RUNTIME_DIRECTORY_NAME` |
-| 用户设置（工具条位置、台面开关） | `%APPDATA%\DesktopIconGames\ui.json` | `settings.DATA_DIRECTORY_NAME` |
-| 单实例互斥（玩法） | `Local\DesktopIconGames` | `config.MUTEX` |
-| 单实例互斥（启动器） | `Local\DesktopIconGamesLauncher` | `launcher.LAUNCHER_MUTEX` |
+| 运行时（布局 journal、诊断日志） | `%TEMP%\DeskArcade\` | `paths.RUNTIME_DIRECTORY_NAME` |
+| 用户设置（工具条位置、台面开关） | `%APPDATA%\DeskArcade\ui.json` | `settings.DATA_DIRECTORY_NAME` |
+| 单实例互斥（玩法） | `Local\DeskArcade` | `config.MUTEX` |
+| 单实例互斥（启动器） | `Local\DeskArcadeLauncher` | `launcher.LAUNCHER_MUTEX` |
 | 跨产品守卫（**名字不可改**） | `Local\MusicRhythmNativeV2` | `config.DESKTOP_GUARD` |
 
 `DESKTOP_GUARD` 与「桌面蹦迪」共享：改名会导致两个程序同时接管桌面图标层。
@@ -143,9 +143,11 @@ setuptools==84.2.1
 | 解析 `icacls` 输出报 `UnicodeDecodeError` | 它按控制台代码页（GBK）输出 | `subprocess` 里必须 `errors='replace'` |
 | 找不到 `pwsh` / `build.ps1` 报版本要求 | 本机只有 Windows PowerShell 5.1 | 改用 `build.py`（纯 Python），`build.ps1` 已删除 |
 | `rm -rf .venv` 被安全策略拦住 | 工作区的批量删除保护 | 用 `python -m venv --clear .venv`，或把旧 venv 移出目录再建 |
+| `test_toolbar` 偶发失败：`AssertionError: 23090 not found in set()` | `Hotkeys.__init__` 里 `RegisterHotKey` 返回 0 —— `Ctrl+Alt+X` 已被本机其它进程占用（常见于上一轮没退干净的 exe / 启动器） | **不是代码缺陷**。先确认没有残留进程（任务管理器搜 `DeskArcade`），再重跑；连跑三次均通过即属正常 |
 
 ## 8. 变更记录
 
 | 日期 | 变更 |
 | --- | --- |
 | 2026-12-02 | 首次采集。锁定 3.13.18 + 10 个包；记录"系统 python 无 tkinter"这一硬坑与复现步骤 |
+| 2026-12-02 | 产品名定稿 `DeskArcade / 桌面游乐场`：补 `desk-arcade` 图标链路与 `HOTKEY` 抢占这一环境型偶发失败 |

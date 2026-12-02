@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 # 与 settings.DATA_DIRECTORY_NAME 保持一致；同时刻意区别于同级「桌面蹦迪」的运行时目录。
-RUNTIME_DIRECTORY_NAME = 'DesktopIconGames'
+RUNTIME_DIRECTORY_NAME = 'DeskArcade'
 
 
 def _temporary_directory() -> Path:

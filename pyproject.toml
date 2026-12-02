@@ -1,4 +1,4 @@
-# Project metadata for Desktop Icon Arcade (桌面图标游戏厅).
+# Project metadata for DeskArcade (桌面游乐场).
 #
 # 上游：Desktop Icon Billiards (MIT, by LXG)，本项目在其底座上做合集化扩展。
 # 发布用的 exe 由 PyInstaller 通过 build.py 产出；setuptools 只用来描述包

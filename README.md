@@ -1,6 +1,6 @@
 # 桌面图标台球 · Desktop Icon Billiards
 
-> **本仓库是「桌面图标游戏厅」的合集化分支（fork）。**
+> **本仓库是「桌面游乐场」的合集化分支（fork）。**
 > 底座来自上游「桌面图标台球」v0.2.4（MIT，作者 **LXG**，仓库
 > [liuxiaogang-com/desktop-icon-billiards](https://github.com/liuxiaogang-com/desktop-icon-billiards)），
 > 我们把它扩展成「启动器 + 7 款桌面图标小游戏」的合集，并摘除了全球排名、排行榜、
@@ -91,7 +91,7 @@ pwsh -File build.ps1
 
 - [更新源格式和发布步骤](docs/UPDATE.md)
 - [示例更新清单](update.example.json)
-- 图标原图位于 `assets/desktop-icon-billiards.png`。修改后运行 `.\.venv\Scripts\python.exe tools\make_icon.py`，生成七种尺寸的 Windows ICO。
+- 图标原图位于 `assets/desk-arcade.png`。修改后运行 `.\.venv\Scripts\python.exe tools\make_icon.py`，生成七种尺寸的 Windows ICO。
 
 ## 桌面与隐私
 
