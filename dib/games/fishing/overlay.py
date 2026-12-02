@@ -74,11 +74,15 @@ def _shift_band(band, origin):
     """屏幕坐标的水带 → 桌面父窗口客户区坐标（分层子窗口按客户区定位）。"""
     dx, dy = -int(origin[0]), -int(origin[1])
     return layout_module.Band(band.left + dx, band.top + dy, band.right + dx, band.bottom + dy,
-                              band.rows, band.columns)
+                              band.rows, band.columns, band.cell_x, band.cell_y)
 
 
-def plan_water(desktop, count):
+def plan_water(desktop, items):
     """在主屏底部规划水带；返回 ``(band, degraded_reason)``。
+
+    格子间距来自 ``layout.measure(items)`` —— 用快照里图标坐标的相邻差**实测**
+    Explorer 当前的行距/列距，而不是写死。原因见 :mod:`layout` 的模块说明：
+    行距一旦小于「图标 + 名字」的高度，上一行的文件名就会压进下一行的图标里。
 
     ``degraded_reason`` 非空 = 这一局必须降级成影子模式（图标一个都不动）：
 
@@ -93,14 +97,15 @@ def plan_water(desktop, count):
     primary = next((monitor for monitor in monitors() if monitor[4]), None)
     if primary is None:
         raise RuntimeError('没有找到主显示器，钓鱼只在主屏展开水带。')
-    band = layout_module.plan_band(primary[2], count)
+    cell_x, cell_y = layout_module.measure(items)
+    band = layout_module.plan_band(primary[2], len(items), cell_x=cell_x, cell_y=cell_y)
     if band is not None:
         return band, ''
     band = layout_module.fallback_band(primary[2])
     if band is None:
         raise RuntimeError('主屏可用空间太小，连一条水带都放不下。'
                            '请调高分辨率或减少缩放后再试。')
-    diag.log(f'fishing: 主屏工作区 {primary[2]} 装不下 {count} 个图标，降级成影子模式')
+    diag.log(f'fishing: 主屏工作区 {primary[2]} 装不下 {len(items)} 个图标，降级成影子模式')
     return band, 'small'
 
 
@@ -138,7 +143,7 @@ class FishingOverlay:
         if not win32gui.IsWindowVisible(self.listview):
             raise RuntimeError('桌面图标当前已隐藏，钓鱼需要图标可见才能把它们搬进水里。'
                                '请先在桌面右键菜单里勾选「查看 → 显示桌面图标」。')
-        band_screen, reason = plan_water(desktop, len(items))
+        band_screen, reason = plan_water(desktop, items)
         # 装不下 → 影子模式：这一局绝不写坐标，鱼就是原地不动的那些图标。
         degraded = bool(degraded or reason)
         self.degraded_reason = reason
@@ -159,7 +164,8 @@ class FishingOverlay:
         self.bubbles = self.make_bubbles()
         self.register_class()
         diag.log(f'fishing: band={self.band_screen.as_tuple()} rows={band_screen.rows} '
-                 f'columns={band_screen.columns} capacity={band_screen.capacity} '
+                 f'columns={band_screen.columns} cell={band_screen.cell_x}x{band_screen.cell_y} '
+                 f'capacity={band_screen.capacity} '
                  f'fish={len(self.stage.fishes)} overflow={len(self.stage.overflow)} '
                  f'degraded={self.degraded} listview_items={listview_count(self.listview)} '
                  f'dpi={self.dpi} monitor={primary[1]} work={primary[2]}')

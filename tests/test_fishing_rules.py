@@ -356,15 +356,15 @@ class StateMachineTests(unittest.TestCase):
         return round_
 
 
-def make_band(rows=2, columns=34):
-    """测试用的水带：1920 宽主屏底部，格距 56、上下各留 16。"""
-    height = rows * layout.CELL + 2 * layout.BAND_PAD
-    return layout.Band(0, 1044 - height, 1920, 1044, rows, columns)
+def make_band(rows=2, columns=25, cell_x=layout.CELL_X, cell_y=layout.CELL_Y):
+    """测试用的水带：1920 宽主屏底部，格子用 Explorer 的 76×100。"""
+    height = rows * cell_y + 2 * layout.BAND_PAD
+    return layout.Band(0, 1044 - height, 1920, 1044, rows, columns, cell_x, cell_y)
 
 
-def make_items(count, base='f'):
+def make_items(count, base='f', cell_x=76, cell_y=100, columns=8):
     return [{'id': f'{base}{index}', 'name': f'{base}{index}.txt',
-             'x': (index % 8) * 100, 'y': (index // 8) * 100}
+             'x': (index % columns) * cell_x, 'y': (index // columns) * cell_y}
             for index in range(count)]
 
 
@@ -372,22 +372,23 @@ class LayoutTests(unittest.TestCase):
     """水带行数、格心位置、装不下时的降级方向。"""
 
     def test_rows_follow_the_icon_count(self):
-        # 1920 宽、两侧各留 8 → 可用 1904，按 56 一格能放 34 列。
+        # 1920 宽、两侧各留 8 → 可用 1904，按 76 一格能放 25 列；48 个图标 → 2 行。
         band = layout.plan_band((0, 0, 1920, 1044), 48)
-        self.assertEqual((band.rows, band.columns), (2, 34))
-        self.assertEqual(band.height, 2 * layout.CELL + 2 * layout.BAND_PAD)
+        self.assertEqual((band.rows, band.columns), (2, 25))
+        self.assertEqual((band.cell_x, band.cell_y), (layout.CELL_X, layout.CELL_Y))
+        self.assertEqual(band.height, 2 * layout.CELL_Y + 2 * layout.BAND_PAD)
 
     def test_three_rows_are_used_when_two_are_not_enough(self):
         band = layout.plan_band((0, 0, 1920, 1044), 100)
         self.assertEqual(band.rows, 3)
-        self.assertEqual(band.height, 200)   # 3 × 56 + 32，和规格里的「约 200px」一致
+        self.assertEqual(band.height, 3 * layout.CELL_Y + 2 * layout.BAND_PAD)
 
     def test_slots_are_centred_and_row_major(self):
         band = make_band(rows=1, columns=4)
         centers = layout.slots(band)
         self.assertEqual(len(centers), 4)
         first_row = [round(center[0]) for center in centers]
-        self.assertEqual(first_row[1] - first_row[0], layout.CELL)
+        self.assertEqual(first_row[1] - first_row[0], layout.CELL_X)
         # 整行居中：左右留白相等
         self.assertAlmostEqual(first_row[0] - band.left, band.right - first_row[-1], delta=1)
         self.assertTrue(all(band.top < center[1] < band.bottom for center in centers))
@@ -416,7 +417,7 @@ class LayoutTests(unittest.TestCase):
     def test_assigned_icons_sit_inside_the_band_body(self):
         # assign 输出的是**左上角**，所以整块 48×48 的图标本体都要在水带里：
         # 直接写格心的话最下一排会露出水带底边 4px，看起来就是「没进水里」。
-        band = make_band(rows=2, columns=34)
+        band = make_band(rows=2, columns=25)
         placed, overflow = layout.assign(make_items(48), band)
         self.assertEqual(overflow, [])
         for x, y in placed.values():
@@ -431,6 +432,106 @@ class LayoutTests(unittest.TestCase):
         self.assertIsNotNone(band)
         self.assertEqual((band.rows, band.height), (1, layout.FALLBACK_HEIGHT))
         self.assertTrue(band.contains(band.left + 1, band.top + 1))
+
+
+class GridSpacingRedLineTests(unittest.TestCase):
+    """格子、标签占位与浮动振幅必须一起满足几何约束。
+
+    真机实测（96 DPI / 48px 图标）：格子 76×100，图标框 76×52，标签单行 19px、
+    最多两行 36px，图标框与标签间隔 1px。因此真实占高是 52+1+36=89px，净空 11px。
+    这条同时钉住格子不能缩、垂直不能按整格居中、振幅不能放大。
+    """
+
+    MIN_ROW_GAP = 10        # 100 − 89；两行各浮 5px 后仍剩 1px
+    MIN_COLUMN_GAP = 20     # 76 − 48；标签按整格宽换行，因此横向抖动必须为 0
+
+    @staticmethod
+    def label_bottom(icon_top):
+        # GetItemPosition 报的是 48px 图像左上角；图标框比图像上下各多 2px。
+        return icon_top - 2 + layout.ICON_BOX_H + layout.LABEL_GAP + layout.LABEL_TWO_LINE_HEIGHT
+
+    def test_the_default_cell_reserves_room_for_the_label(self):
+        self.assertEqual(layout.REQUIRED_CELL_Y, 89)
+        self.assertGreaterEqual(layout.reserved_row_gap(layout.CELL_Y), self.MIN_ROW_GAP)
+        self.assertGreaterEqual(layout.CELL_X - layout.ICON, self.MIN_COLUMN_GAP)
+
+    def test_assign_puts_each_label_inside_its_own_cell(self):
+        band = layout.plan_band((0, 0, 1920, 1032), 48)
+        placed, overflow = layout.assign(make_items(48), band)
+        self.assertEqual(overflow, [])
+        rows = sorted({y for _x, y in placed.values()})
+        self.assertEqual(rows, [818, 918])
+        for row, y in enumerate(rows):
+            cell_top = band.top + layout.BAND_PAD + row * band.cell_y
+            self.assertLessEqual(self.label_bottom(y), cell_top + band.cell_y,
+                                 '名字越过本格，会压到下一行图标')
+
+    def test_centering_in_the_whole_cell_is_rejected(self):
+        """正控：旧实现按整格居中，首行 y=842、标签底=929，越过格底 916 共 13px。"""
+        band = layout.plan_band((0, 0, 1920, 1032), 48)
+        wrong_y = band.top + layout.BAND_PAD + band.cell_y / 2 - layout.ICON / 2
+        self.assertEqual(wrong_y, 842)
+        cell_bottom = band.top + layout.BAND_PAD + band.cell_y
+        self.assertEqual(self.label_bottom(wrong_y) - cell_bottom, 13)
+        placed, _overflow = layout.assign(make_items(48), band)
+        first_y = min(y for _x, y in placed.values())
+        self.assertLessEqual(self.label_bottom(first_y),
+                             band.top + layout.BAND_PAD + band.cell_y)
+
+    def test_a_planned_band_keeps_the_gaps(self):
+        band = layout.plan_band((0, 0, 1920, 1032), 48)
+        placed, overflow = layout.assign(make_items(48), band)
+        self.assertEqual(overflow, [])
+        rows = sorted({y for _x, y in placed.values()})
+        columns = sorted({x for x, _y in placed.values()})
+        for earlier, later in zip(rows, rows[1:]):
+            self.assertGreaterEqual(later - earlier, layout.CELL_Y)
+        for earlier, later in zip(columns, columns[1:]):
+            self.assertGreaterEqual((later - earlier) - layout.ICON, self.MIN_COLUMN_GAP)
+
+    def test_a_smaller_cell_is_refused_by_this_red_line(self):
+        """正控：56 行距的净空为负，几何约束必须判失败。"""
+        self.assertLess(layout.reserved_row_gap(56), self.MIN_ROW_GAP)
+        self.assertLess(56 - layout.ICON_BOX_H - layout.LABEL_GAP - layout.LABEL_TWO_LINE_HEIGHT, 0)
+        self.assertLess(56 - layout.ICON, self.MIN_COLUMN_GAP)
+
+    def test_measure_reads_the_desktop_pitch(self):
+        self.assertEqual(layout.measure(make_items(48, columns=25)), (76, 100))
+        scaled = [{'id': str(index), 'x': (index % 20) * 95, 'y': (index // 20) * 125}
+                  for index in range(60)]
+        self.assertEqual(layout.measure(scaled), (95, 125))
+
+    def test_measure_falls_back_when_there_is_not_enough_to_measure(self):
+        column = [{'id': str(index), 'x': 14, 'y': index * 137} for index in range(10)]
+        self.assertEqual(layout.measure(column), (layout.CELL_X, 137))
+        self.assertEqual(layout.measure([]), (layout.CELL_X, layout.CELL_Y))
+        two_icons = [{'id': 'a', 'x': 10, 'y': 10}, {'id': 'b', 'x': 90, 'y': 110}]
+        self.assertEqual(layout.measure(two_icons), (layout.CELL_X, layout.CELL_Y))
+
+    def test_a_scaled_desktop_also_gets_a_big_enough_band(self):
+        cell_x, cell_y = 95, 125
+        band = layout.plan_band((0, 0, 1920, 1032), 48, cell_x=cell_x, cell_y=cell_y)
+        self.assertEqual((band.cell_x, band.cell_y), (cell_x, cell_y))
+        self.assertGreaterEqual(band.columns, 1)
+        self.assertGreaterEqual(layout.reserved_row_gap(band.cell_y), self.MIN_ROW_GAP)
+
+    def test_a_real_desktop_has_enough_room_left_for_the_hook(self):
+        work = (0, 0, 1920, 1032)
+        band = layout.plan_band(work, 48)
+        self.assertLessEqual(band.rows, layout.MAX_ROWS)
+        self.assertGreaterEqual(band.capacity, 48)
+        play_height = band.top - work[1]
+        self.assertGreater(play_height, 500, f'钩子只剩 {play_height}px 下坠空间')
+
+    def test_the_float_fits_inside_the_reserved_space(self):
+        reserved = layout.reserved_row_gap(layout.CELL_Y)
+        self.assertEqual(reserved, 11)
+        self.assertLessEqual(2 * max(stage.FLOAT_AMPLITUDE), reserved,
+                             '振幅太大，相向浮动时会压住下一行的图标')
+
+    def test_the_side_jitter_leaves_room_for_the_label_width(self):
+        self.assertEqual(stage.SIDE_JITTER, 0.0)
+        self.assertLessEqual(2 * stage.SIDE_JITTER, layout.CELL_X - 76)
 
 
 class StageTests(unittest.TestCase):

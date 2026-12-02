@@ -41,11 +41,21 @@ HOME_SECONDS = 0.35
 SHAKE_SECONDS = 0.20
 EXIT_SECONDS = 0.60
 
-FLOAT_AMPLITUDE = (4.0, 8.0)     # 垂直振幅区间（像素）
-SIDE_JITTER = 2.0                # 水平抖动幅度
+FLOAT_AMPLITUDE = (3.0, 5.0)     # 垂直振幅区间（像素），上限受「行间净空」约束，见下
+SIDE_JITTER = 0.0                # 水平抖动幅度：**必须是 0**，见下
 STRUGGLE_GAIN = 1.5              # 挣扎时抖动放大
 SHAKE_AMPLITUDE = 12.0
 ICON_SIZE = 48                   # 图标视觉尺寸，只用来做命中判定
+
+# 振幅上限为什么是 5：Explorer 的格子是 76 × 100（实测），图标框高 52px +
+# 1px 间隔 + 最多 36px 的两行文件名 = 89px，行距 100 只留下 **11px** 净空。
+# 相邻两行是**相向**浮动的，最坏情况吃掉的净空是 2 × 振幅，所以 2 × 5 = 10 ≤ 11；
+# 上限若取 7，则 14 > 11，会把上一行的名字压进下一行图标 3px。
+# 这条不是审美，改大之前先看 tests 里 GridSpacingRedLineTests 的断言。
+
+# 水平抖动为什么是 0：文件名最宽正好等于整格宽度（76px，Explorer 按条目宽换行），
+# 列距也是 76 —— 横向一点富余都没有，任何左右抖动都会让左右两个文件名互压。
+# 「水在推」的观感由垂直浮动 + 相位错开提供，不需要横向位移。
 
 
 def ease_out(value):
@@ -120,8 +130,12 @@ class Fish:
 
     # -- 动画 --------------------------------------------------------------
     def float_at(self, now):
-        """格心附近的正弦浮动：垂直为主，水平加一点点抖动，看起来像水在推。"""
-        self.x = self.slot_x + SIDE_JITTER * math.cos(self.phase * 1.7 + now * self.speed * 0.6)
+        """格心附近的正弦浮动：只做上下。
+
+        横向固定为 0 不是偷懒 —— 文件名最宽等于整格宽（76px），列距也是 76，
+        横向没有任何富余，左右抖动会让相邻两个文件名互压。见模块顶部的说明。
+        """
+        self.x = self.slot_x
         self.y = self.slot_y + self.amplitude * math.sin(self.phase + now * self.speed)
 
     def advance(self, now, hook=None, suspended=False):

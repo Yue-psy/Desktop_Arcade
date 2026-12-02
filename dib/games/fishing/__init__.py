@@ -301,7 +301,7 @@ class FishingApp:
             reason = ''
             try:
                 probe = desktop.items()
-                _band, reason = plan_water(desktop, len(probe))
+                _band, reason = plan_water(desktop, probe)
             except Exception as exc:  # noqa: BLE001 - 探测失败就交给 begin() 报真错
                 diag.log(f'fishing: 水带可行性探测失败，按不降级继续：{exc}')
             self.degraded = bool(reason)
