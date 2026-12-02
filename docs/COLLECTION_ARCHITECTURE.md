@@ -532,6 +532,14 @@ excludes=[
 .venv\Scripts\python.exe tools\make_icon.py --preview
 ```
 
+**第三个坑：ICO 不能整份用 BMP 编码。** Pillow 的 `bitmap_format='bmp'` 会把
+256×256 也写成裸 DIB，单这一条就 262,184 B，整份 ico 361 KB。体积倒在其次
+（exe 20 MB 量级），关键是 **256×256 用 PNG 才是 Windows 官方推荐做法，
+裸 DIB 在部分环境会表现为「大图标视图空白」**。现在按主流图标工具的通行做法做混合编码：
+**≤128 用 BMP（兼容性最好）、256 用 PNG（官方推荐）**，ico 从 361 KB 降到 98 KB。
+编码本身仍交给 Pillow（手搓 DIB 容易把 AND 掩码写错），只有目录拼装是自己做的；
+`describe_ico()` 会逐档校验尺寸与编码格式，并读回确认 7 档齐全。
+
 
 ---
 
