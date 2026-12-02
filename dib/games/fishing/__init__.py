@@ -44,12 +44,21 @@ from .runner import FishingRunner
 # 让「卡片颜色 → 工具条颜色 → 水带高光」是同一个蓝，玩家一眼认出是同一款玩法。
 ACCENT = '#7cc6ff'
 POLL_MS = 50
+# 面板最小宽度：收起引导后内容变窄，窗口跟着缩，标题会被 Windows 截成
+# 「桌面游乐场…」。给个下限，让标题栏始终完整显示产品名 + 玩法名。
+MIN_WIDTH = 300
 START_TIMEOUT = 30.0
-HINT_LINES = (
-    '按住左键蓄力 → 拖动定方向 → 松手抛竿',
-    '咬钩后圈会变亮，每段窗口点一次，连过三段就上鱼',
-    '鱼影只是图标的倒影，真图标位置全程不动',
+# 「怎么玩」的 5 条是用户定稿文案，**照抄不要改写**（改动要让产品确认）。
+GUIDE_TITLE = '怎么玩'
+GUIDE_LINES = (
+    '1. 按住左键往后拖蓄力，松手抛竿。',
+    '2. 钩子碰到图标影子，就会咬钩。',
+    '3. 咬钩后按节奏点三下收线，漏一段即脱钩。',
+    '4. 影子越稀有越难拉，得分也越高。',
+    '5. 限时内钓满鱼篓，本局结束。',
 )
+# 收起状态下只留一句指针，不复述规则（复述就成了第二份会过期的文案）。
+HINT_TIP = '点右上角「？」看怎么玩'
 
 
 def _write_log(name, text):
@@ -115,6 +124,13 @@ class FishingApp:
         tk.Label(header, text='钓鱼', font=(FONT, 16, 'bold'), fg=TEXT, bg=BG).pack(side='left')
         tk.Label(header, text='只读图标 · 零位移', font=(FONT, 9), fg=MUTED, bg=BG).pack(
             side='left', padx=(10, 0), pady=(4, 0))
+        # 「？」是引导的唯一入口：点开就在面板里展开 5 条规则。
+        # 不弹窗、不遮水面、不占用水带那块操作区，玩家玩到一半也能随时收起来。
+        self.guide_open = False
+        tk.Button(header, text='？', command=self.toggle_guide, font=(FONT, 10, 'bold'),
+                  fg=ACCENT, bg=CARD, activebackground='#2b4a44', activeforeground=ACCENT,
+                  relief='flat', bd=0, padx=6, pady=0, highlightthickness=0,
+                  cursor='hand2').pack(side='right')
 
         stats = tk.Frame(body, bg=CARD, padx=12, pady=10)
         stats.pack(fill='x', pady=(10, 0))
@@ -135,9 +151,18 @@ class FishingApp:
         tk.Label(body, textvariable=self.status, font=(FONT, 10), fg=TEXT, bg=BG,
                  anchor='w', wraplength=330, justify='left').pack(fill='x', pady=(10, 0))
 
-        self.hint = tk.StringVar(master=self.root, value='\n'.join(HINT_LINES))
+        self.hint = tk.StringVar(master=self.root, value=HINT_TIP)
         tk.Label(body, textvariable=self.hint, font=(FONT, 8), fg=MUTED, bg=BG,
-                 anchor='w', justify='left').pack(fill='x', pady=(8, 0))
+                 anchor='w', justify='left', wraplength=290).pack(fill='x', pady=(8, 0))
+
+        # 引导面板先建好不 pack：展开时插到按钮上方，收起时 pack_forget。
+        # 这样它永远不会顶到窗口标题栏，也不会让「结束」按钮的位置跳动。
+        self.guide = tk.Frame(body, bg=CARD, padx=12, pady=9)
+        tk.Label(self.guide, text=GUIDE_TITLE, font=(FONT, 9, 'bold'), fg=ACCENT, bg=CARD,
+                 anchor='w').pack(fill='x')
+        for line in GUIDE_LINES:
+            tk.Label(self.guide, text=line, font=(FONT, 8), fg=TEXT, bg=CARD, anchor='w',
+                     justify='left', wraplength=290).pack(fill='x', pady=(3, 0))
 
         self.button = tk.Button(body, text='结束（Esc）', command=self.close, font=(FONT, 10),
                                 fg=TEXT, bg=CARD, activebackground='#2b4a44',
@@ -145,11 +170,25 @@ class FishingApp:
                                 highlightthickness=0)
         self.button.pack(anchor='e', pady=(12, 0))
 
+    def toggle_guide(self):
+        """展开/收起「怎么玩」：只改面板自身高度，不开新窗口、不挡水带。"""
+        self.guide_open = not self.guide_open
+        if self.guide_open:
+            self.guide.pack(fill='x', pady=(10, 0), before=self.button)
+        else:
+            self.guide.pack_forget()
+        self.apply_size()
+
+    def apply_size(self):
+        """按当前内容重算窗口尺寸；位置不动（只重设 width×height）。"""
+        self.root.update_idletasks()
+        width = max(self.root.winfo_reqwidth(), MIN_WIDTH)
+        self.root.geometry(f'{width}x{self.root.winfo_reqheight()}')
+
     def place_window(self):
         """放在主屏上方居中：不压住底边水带，也不挡住任务栏。"""
-        self.root.update_idletasks()
-        width = self.root.winfo_reqwidth()
-        height = self.root.winfo_reqheight()
+        self.apply_size()
+        width = max(self.root.winfo_reqwidth(), MIN_WIDTH)
         import win32api
         import win32con
 
