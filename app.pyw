@@ -45,8 +45,11 @@ def _selftest() -> int:
         # 玩法入口是 `--game <id>` 的惰性导入，`dib.games` 只按字符串持有它，
         # 静态分析看不到 —— spec 里补了 hiddenimports，这里也必须真导入一次，
         # 否则「冻结包里少打了某个玩法」要到用户点卡片才炸。
-        # 包内 overlay / pond / rules / runner 由相对导入带进来，报错会点名具体模块。
-        'dib.games.fishing',
+        # 子模块靠相对导入能带进来，但**仍然显式列出来**：真缺的时候报错会点名，
+        # 而不是给一句「dib.games.fishing 导入失败」再去猜是哪个子模块。
+        # （`pond` 已在 C 方案里删掉，别照旧清单往里加。）
+        'dib.games.fishing', 'dib.games.fishing.layout', 'dib.games.fishing.stage',
+        'dib.games.fishing.overlay', 'dib.games.fishing.rules', 'dib.games.fishing.runner',
         'dib.shell', 'dib.panel', 'dib.art', 'dib.display', 'dib.diag',
         'dib.hotkeys', 'dib.instance', 'dib.paths', 'dib.balls', 'dib.body',
         'dib.table', 'dib.wallpaper', 'dib.white_ball', 'dib.watchdog',

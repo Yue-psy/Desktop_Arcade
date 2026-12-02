@@ -78,7 +78,7 @@ python -m uv python install 3.13
 #   ok
 
 .venv\Scripts\python.exe app.pyw --selftest ; echo exit=$?
-#   selftest ok (54 modules)   /   exit=0
+#   selftest ok (59 modules)   /   exit=0
 
 .venv\Scripts\python.exe app.pyw --smoketest %TEMP%\smoke.json ; echo exit=$?
 #   smoketest ok: items=48 flags=0x40200224   /   exit=0
@@ -89,7 +89,7 @@ python -m uv python install 3.13
 
 ```bash
 .venv\Scripts\python.exe -m unittest discover -s tests -t .
-#   Ran 189 tests ... OK
+#   Ran 213 tests ... OK
 #   若只有 test_toolbar 一条失败，先看第 7 节最后两行（Ctrl+Alt+X 被占）
 ```
 
@@ -151,6 +151,7 @@ setuptools==84.2.1
 | `test_toolbar` 失败：`AssertionError: 23090 not found in set()` | `Hotkeys.__init__` 里 `RegisterHotKey` 返回 0 —— `Ctrl+Alt+X` 已被本机其它进程占用 | **不是代码缺陷**。先用 `ctypes` 独立验一次（下面是现成的探针），返回 `0 / 1409` 就说明与本项目无关；任务管理器里再确认没有残留的 `DeskArcade` / `python` 进程。**别把它当「偶发」放过** |
 | 台球「点了没反应」，日志写 `mouse over the table is blocked by another window: <标题> (class OpusApp)` | 台球要求**光标下最上层窗口的根窗口**是 `Progman`/`WorkerW`，否则它**正确拒绝输入**（这是防误伤设计，不是 bug） | 用 `Shell.Application.MinimizeAll()` 收起所有窗口；**别用 `ToggleDesktop()`**（它是开关，桌面已经露出时反而会把窗口恢复）。另外按住要 ≥1s，进场动画期间不处理指针；判成功看工具条「本局用时」有没有从 `00:00` 走起来，**别看像素 diff**（辅助线动画也会让像素变） |
 | 冻结包一进玩法就 `ModuleNotFoundError: No module named 'email'` | `spec` 的 `excludes` 误伤：comtypes 运行时现场生成包装 → `importlib.metadata` → `import email` | 已修（`8239647` 删除该 excludes）。**这类问题 `--selftest` 抓不到**，只能靠 `--smoketest` / 真跑一次；详见架构文档 10.1.1 |
+| 玩游戏时**整个系统的 Tab 键失灵**（别的程序里也按不动） | 钓鱼 v0.2 注册了**无修饰键的全局 Tab**（`VK_TAB`）做「一秒还桌面」 | 这是 v0.2 的有意行为，退出游戏即恢复（进程退出时系统自动释放热键）。若注册失败，界面会明确提示「Tab 被其它程序占用」。v0.3 计划改成只在窗口前台生效 |
 | 构建最后一步报「冒烟失败：这个包不能交付」 | 新产物真跑 COM 调用失败（缺模块或代码错） | **不要删 banner、不要绕过**。产物会保留，按提示手动跑 `"<exe>" --smoketest "<报告>"` 复现；本会话确实没有桌面时会打 `[跳过]` 而不是失败，两者要分清 |
 
 判断 `Ctrl+Alt+X` 到底被谁占了，先跑这条（不依赖本项目任何代码）：
@@ -169,3 +170,4 @@ print(u.RegisterHotKey(None,0xBEEF,0x0002|0x0001|0x4000,0x58), ctypes.GetLastErr
 | 2026-12-02 | 首次采集。锁定 3.13.18 + 10 个包；记录"系统 python 无 tkinter"这一硬坑与复现步骤 |
 | 2026-12-02 | 产品名定稿 `DeskArcade / 桌面游乐场`：补 `desk-arcade` 图标链路与 `HOTKEY` 抢占这一环境型偶发失败 |
 | 2026-12-02 | 新增 `--smoketest` 冒烟探针；selftest 53→54 模块、测试 103→189；补 `email` 事故、台球「输入被挡」两条坑，并把热键失败从「偶发」改为「必须附 1409 证据」 |
+| 2026-12-02 | v0.2.0：selftest 54→**59**（钓鱼包 5 个子模块全部显式列出，`pond` 已删除）、测试 189→**213**；新增「Tab 全局热键会劫持系统 Tab」这条坑 |

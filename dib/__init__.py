@@ -14,4 +14,4 @@ https://github.com/liuxiaogang-com/desktop-icon-billiards
 退出某个玩法后，桌面图标位置会被还原到进入前的状态。
 """
 
-__version__ = '0.1.0'
+__version__ = '0.2.0'

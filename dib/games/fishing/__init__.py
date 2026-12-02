@@ -339,10 +339,18 @@ class FishingApp:
             if self.degraded:
                 # 降级模式下不去碰图标，只把桌面当水面，鱼是原地不动的图标。
                 if reason == 'arrange':
-                    self.hint.set('桌面锁着「自动排列」，本次不动你的图标 · 点「？」看怎么玩')
+                    # 别只写「自动排列」：Windows 默认开的是「将图标与网格对齐」（0x4），
+                    # 「自动排列图标」（0x1）默认是关的。写全两个，玩家才知道去关哪一个。
+                    self.hint.set('桌面锁着「自动排列 / 对齐到网格」，本次不动你的图标 · 点「？」看怎么玩')
                 else:
                     self.hint.set('桌面可用空间太小，这次不动你的图标 · 点「？」看怎么玩')
                 diag.log(f'fishing degraded to shadow mode: reason={reason or "-"}')
+            elif not self.tab.registered:
+                # Tab 被别的程序占用时必须**让玩家看见**，不能只写 diag（没人会去看日志）。
+                # 这是 v0.2 的硬要求：Tab 是 C 方案能日常使用的前提，静默失效等于
+                # 玩家以为「这游戏把桌面占住了」。
+                self.hint.set('Tab 键被其它程序占用，「按 Tab 还桌面」本次不可用，请用 Esc 退出')
+                diag.log('fishing: Tab 热键注册失败，已在界面上告知玩家')
             else:
                 self.hint.set('按 Tab 随时把桌面还给你 · 点「？」看怎么玩')
             self.poll()
