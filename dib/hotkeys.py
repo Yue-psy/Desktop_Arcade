@@ -16,7 +16,7 @@ class Hotkeys:
         self.pending = queue.SimpleQueue()
         self.registered = set()
         self.instance = win32api.GetModuleHandle(None)
-        self.class_name = f'DesktopIconBilliardsHotkeys-{id(self)}'
+        self.class_name = f'DeskArcadeHotkeys-{id(self)}'
         window_class = win32gui.WNDCLASS()
         window_class.hInstance = self.instance
         window_class.lpszClassName = self.class_name

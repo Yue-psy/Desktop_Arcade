@@ -34,7 +34,7 @@ from dib.shell import LayoutSession, ShellDesktop  # noqa: E402
 ARTIFACTS = ROOT / 'build' / 'verify'
 JOURNAL = runtime_directory() / 'layout.json'
 RESULT = ARTIFACTS / 'source-smoke.json'
-CLASS_NAME = 'DesktopIconBilliardsOverlay'
+CLASS_NAME = 'DeskArcadeOverlay'   # 必须与 dib/overlay.py 里的 self.classname 一致
 
 
 class VerificationError(RuntimeError):

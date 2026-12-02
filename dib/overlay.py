@@ -407,7 +407,7 @@ class BilliardsOverlay:
         if not self.was_visible:
             raise RuntimeError('桌面图标当前已隐藏，请先在桌面菜单中显示图标。')
         self.font = _load_font(max(12, round(12 * window_dpi(self.listview) / 96)))
-        self.classname = 'DesktopIconBilliardsOverlay'
+        self.classname = 'DeskArcadeOverlay'
         window_class = win32gui.WNDCLASS()
         window_class.hInstance = win32api.GetModuleHandle(None)
         window_class.lpszClassName = self.classname

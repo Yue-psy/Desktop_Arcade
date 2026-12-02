@@ -25,7 +25,7 @@ class BilliardsRunner:
         self.snapshot_lock = threading.Lock()
         self.latest_snapshot = None
         self.round_events = deque()
-        self.thread = threading.Thread(target=self._run, name='DesktopIconBilliards', daemon=True)
+        self.thread = threading.Thread(target=self._run, name='DeskArcade', daemon=True)
 
     def start(self):
         self.thread.start()
