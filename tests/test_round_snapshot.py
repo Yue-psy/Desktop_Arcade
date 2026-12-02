@@ -1,4 +1,13 @@
-"""Deterministic restart/read interleavings and result-window recovery."""
+"""Deterministic restart/read interleavings and result-window recovery.
+
+排名摘除后本文件有两处调整：
+
+* 不再给 ``app`` 造 ``rank`` 桩，也不再断言 ``rank.observe`` 的调用序列；
+* 结算 view 里没有 ``rank`` 键了，改为断言本地字段（时间 / 球数 / 击球次数）。
+
+保留的核心保证没变：重启与读取交错时，旧一局的 `finished` 不能被当成新一局的结果；
+结算窗渲染失败时有次数上限，不会每帧重试。
+"""
 from dataclasses import FrozenInstanceError
 import threading
 from types import SimpleNamespace
@@ -32,8 +41,6 @@ def app_for(runner):
     app.root.state.return_value = 'normal'
     app.runner = runner
     runner.shown.set()
-    app.rank = Mock(serial=1)
-    app.rank.view.return_value = {'phase': 'off'}
     app.result_dialog = app.result_serial = app.result_observation = None
     app.result_attempt_serial = app.restart_after_serial = app.round_snapshot = None
     app.result_attempts = 0
@@ -117,7 +124,7 @@ class RoundSnapshotTests(unittest.TestCase):
             self.assertEqual(len(made), 2)
             self.assertEqual(made[-1].views[-1]['balls'], '15')
             self.assertEqual(made[-1].views[-1]['time'], '00:02.00')
-            self.assertEqual(app.rank.observe.call_args_list[-3:][0].args[0].state, 'ready')
+            self.assertEqual(made[-1].views[-1]['shots'], '2')
             app.play_again()
             app.observe_snapshots(overlay, runner.take_snapshots())
             self.assertEqual(len(made), 2)  # Pending restart cannot reopen the old result.
@@ -127,15 +134,13 @@ class RoundSnapshotTests(unittest.TestCase):
             app.observe_snapshots(overlay, runner.take_snapshots())
             self.assertEqual((app.result_serial, len(made)), (3, 3))
 
-    def test_window_failures_are_bounded_and_ranking_errors_do_not_hide_local_results(self):
+    def test_window_failures_are_bounded_and_do_not_hide_local_results(self):
         game = BilliardsMotion((0, 0, 1920, 1080), [(64, 64)] * 15)
         overlay = SimpleNamespace(table=game, ball_info='15 icons')
         state = finish(game)
         for failure in ('construct', 'render', 'persistent'):
             with self.subTest(failure=failure):
                 app = app_for(BilliardsRunner(overlay))
-                app.rank.observe.side_effect = RuntimeError('ranking unavailable')
-                app.rank.view.side_effect = RuntimeError('ranking unavailable')
                 made = []
                 calls = []
 
@@ -167,8 +172,8 @@ class RoundSnapshotTests(unittest.TestCase):
                         self.assertIsNone(app.result_serial)
                     else:
                         self.assertEqual(app.result_serial, state.round_serial)
-                        self.assertEqual(made[-1].views[-1]['rank']['phase'], 'error')
                         self.assertEqual(made[-1].views[-1]['shots'], '2')
+                        self.assertEqual(made[-1].views[-1]['balls'], '15')
         # Exercise the actual dialog constructor's partial-window cleanup.
         top = Mock()
         with patch('dib.panel.tk.Toplevel', return_value=top), \

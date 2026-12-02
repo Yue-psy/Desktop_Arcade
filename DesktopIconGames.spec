@@ -1,40 +1,40 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for the one-file Windows release of Desktop Icon Billiards.
+"""PyInstaller spec for the one-file Windows release of 桌面图标游戏厅.
 
-build.ps1 owns the release metadata and exports it to this spec:
+build.py owns the release metadata and exports it to this spec:
 
-    DIB_VERSION            release version, e.g. 0.1.0
-    DIB_VERSION_INFO_FILE  absolute path to the generated build/version_info.txt
+    DIG_VERSION            release version, e.g. 0.1.0
+    DIG_VERSION_INFO_FILE  absolute path to the generated build/version_info.txt
 
-The version is read from ``dib/__init__.py`` by build.ps1 and passed through the
+The version is read from ``dib/__init__.py`` by build.py and passed through the
 environment so it is never hardcoded here. Building without them is refused.
 
-Release build:
-    pwsh -File build.ps1
+Release build (pure Python, no PowerShell 7 required):
+    python build.py
 which runs:
-    python -m PyInstaller --noconfirm --distpath dist --workpath build/pyinstaller DesktopIconBilliards.spec
+    python -m PyInstaller --noconfirm --distpath dist --workpath build/pyinstaller DesktopIconGames.spec
 """
 import os
 import re
 
-version = os.environ.get('DIB_VERSION', '').strip()
-version_info_file = os.environ.get('DIB_VERSION_INFO_FILE', '').strip()
+version = os.environ.get('DIG_VERSION', '').strip()
+version_info_file = os.environ.get('DIG_VERSION_INFO_FILE', '').strip()
 
 if not version:
     raise SystemExit(
-        'DIB_VERSION is not set. Build through: pwsh -File build.ps1'
+        'DIG_VERSION is not set. Build through: python build.py'
     )
 if not re.fullmatch(r'\d+\.\d+\.\d+', version):
     raise SystemExit(
-        f'DIB_VERSION is not major.minor.patch: {version!r}. '
-        'Build through: pwsh -File build.ps1'
+        f'DIG_VERSION is not major.minor.patch: {version!r}. '
+        'Build through: python build.py'
     )
 if not version_info_file:
     raise SystemExit(
-        'DIB_VERSION_INFO_FILE is not set. Build through: pwsh -File build.ps1'
+        'DIG_VERSION_INFO_FILE is not set. Build through: python build.py'
     )
 if not os.path.isfile(version_info_file):
-    raise SystemExit(f'DIB_VERSION_INFO_FILE does not exist: {version_info_file}')
+    raise SystemExit(f'DIG_VERSION_INFO_FILE does not exist: {version_info_file}')
 
 # Anchor the project paths to the spec file so the build also works when
 # PyInstaller is invoked from another working directory. SPECPATH is injected by
@@ -43,7 +43,7 @@ base_dir = SPECPATH
 entry_script = os.path.join(base_dir, 'app.pyw')
 icon_path = os.path.join(base_dir, 'assets', 'desktop-icon-billiards.ico')
 
-exe_name = f'DesktopIconBilliards-{version}-win-x64'
+exe_name = f'DesktopIconGames-{version}-win-x64'
 if not os.path.isfile(icon_path):
     raise SystemExit(f'Icon asset is missing: {icon_path}')
 
@@ -56,12 +56,17 @@ a = Analysis(
     datas=[(icon_path, 'assets'), (os.path.join(base_dir, 'assets', 'donation.jpg'), 'assets'),
            (os.path.join(base_dir, 'assets', 'desktop-icon-billiards.png'), 'assets')],
     hiddenimports=[
-        # app.pyw dispatches --watchdog to this module from inside main(); list
-        # it explicitly so the helper can never fall out of the frozen bundle.
+        # app.pyw 把 --watchdog 分发到这个模块，辅助进程绝不能从冻结包里掉出去。
         'dib.watchdog',
-        # The GUI behind app.pyw (imported lazily in main()).
+        # 默认角色：启动器（在 main() 里惰性导入）。
+        'dib.launcher',
+        # 玩法注册表与已知玩法入口；每新增一款玩法在这里补一行。
+        'dib.games',
+        'dib.games.base',
         'dib.ui',
-        # comtypes creates its submodules dynamically at runtime.
+        # 排名摘除后拆分出来的纯本地设置模块。
+        'dib.settings',
+        # comtypes 在运行时动态创建子模块。
         'comtypes.stream',
     ],
     hookspath=[],

@@ -1,22 +1,22 @@
-# Project metadata for Desktop Icon Billiards.
+# Project metadata for Desktop Icon Arcade (桌面图标游戏厅).
 #
-# The release executable is produced by PyInstaller through build.ps1; setuptools
-# is only used to describe the package (version, dependencies, tooling config),
-# not to build the GUI distribution.
+# 上游：Desktop Icon Billiards (MIT, by LXG)，本项目在其底座上做合集化扩展。
+# 发布用的 exe 由 PyInstaller 通过 build.py 产出；setuptools 只用来描述包
+# （版本、依赖、工具配置），不参与 GUI 分发。
 
 [build-system]
 requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "desktop-icon-billiards"
-description = "Play a game of billiards with your Windows desktop icons."
+name = "desktop-icon-games"
+description = "A desktop-icon arcade: play mini games with the real icons of your Windows desktop."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "LXG" }]
-keywords = ["desktop", "billiards", "windows", "tkinter", "game", "wallpaper"]
+keywords = ["desktop", "arcade", "minigames", "windows", "tkinter", "game", "wallpaper"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Win32 (MS Windows)",
@@ -44,7 +44,7 @@ dev = [
 ]
 
 [tool.setuptools]
-packages = ["dib"]
+packages = ["dib", "dib.games"]
 include-package-data = false
 
 [tool.setuptools.dynamic]

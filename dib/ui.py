@@ -1,4 +1,9 @@
-"""Tk window, game lifecycle, and single-instance handling."""
+"""台球玩法的 Tk 工具条、游戏生命周期与单实例处理。
+
+合集化后这里是「台球」这一款玩法的宿主：由 :mod:`dib.games.billiards` 以子进程方式拉起，
+不再由 ``app.pyw`` 直接调用。全球排名、排行榜、自动更新与成绩卡已全部摘除，
+本模块不再发起任何网络请求。
+"""
 from __future__ import annotations
 
 import ctypes
@@ -7,7 +12,6 @@ import os
 import queue
 import subprocess
 import sys
-import threading
 import time
 import traceback
 import webbrowser
@@ -23,24 +27,12 @@ from .display import dpi_context
 from .hotkeys import Hotkeys
 from .instance import acquire_instance, claim_instance_mutex, publish_version
 from .overlay import BilliardsOverlay
-from .panel import MainPanel, ResultDialog, format_duration, show_update_dialog
+from .panel import MainPanel, ResultDialog, average_seconds, format_duration
 from .paths import runtime_directory
-from .leaderboard import LeaderboardDialog
-from .rank import RankApi, RankController, RankSettings, average_seconds, data_directory
 from .runner import BilliardsRunner
+from .settings import JSONSettings, data_directory
 from .shell import LayoutSession, ShellDesktop
-from .update import fetch_update, release_entries
 from .white_ball import WhiteBallDialog, read_texture
-
-
-RANK_CONSENT = (
-    '开启后，每局清台时会向排名服务器提交：\n'
-    '  • 本局用时、图标数量、击球次数\n'
-    '  • 一个匿名设备标识（由本机系统 ID 加盐哈希得到，无法还原）\n\n'
-    '不会上传图标名称、桌面截图或任何个人文件信息。可随时在主窗口关闭。\n\n'
-    '是否开启全球排名？'
-)
-RANK_INTRO = '现在可以和全球玩家比谁清台更快了。\n\n' + RANK_CONSENT
 
 
 _last_log = {}
@@ -70,7 +62,7 @@ def describe_error(error):
     frame = frame or (frames[-1] if frames else None)
     where = f'{os.path.basename(frame.filename)}:{frame.lineno} in {frame.name}' if frame else ''
     text = f'{error}\n\n出错位置：{where}' if where else str(error)
-    return f'{text}\n\n详细信息见 %TEMP%\\DesktopIconBilliards\\error.log'
+    return f'{text}\n\n详细信息见 %TEMP%\\{config.INTERNAL_NAME}\\error.log'
 
 
 class DesktopBilliardsApp:
@@ -93,10 +85,7 @@ class DesktopBilliardsApp:
         except tk.TclError:
             pass
         ctypes.windll.user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-2))
-        self.rank = self.make_rank()
-        self.rank_offered = False
         self.guide_enabled = True
-        self.leaderboard_dialog = None
         self.result_dialog = None
         self.result_serial = None
         self.result_attempt_serial = None
@@ -105,7 +94,6 @@ class DesktopBilliardsApp:
         self.restart_after_serial = None
         self.round_snapshot = None
         self.result_observation = None
-        self.update_results = queue.SimpleQueue()
         self.settings = self.make_settings()
         self.white_ball_dialog = None
         self.white_texture = None
@@ -123,10 +111,8 @@ class DesktopBilliardsApp:
         self.toolbar_hover_since = None
         self.toolbar_leave_since = None
         self.panel = panel = MainPanel(root, config.VERSION, {
-            'restart': self.restart, 'toggle_guide': self.toggle_guide, 'toggle_rank': self.toggle_rank,
-            'check_updates': lambda: self.check_updates(manual=True), 'donate': self.show_donation,
-            'quit': self.close, 'toggle_felt': self.toggle_felt,
-            'leaderboard': self.show_leaderboard,
+            'restart': self.restart, 'toggle_guide': self.toggle_guide,
+            'donate': self.show_donation, 'quit': self.close, 'toggle_felt': self.toggle_felt,
             'white_ball': self.show_white_ball,
             'open_credit': lambda: webbrowser.open(config.DOUYIN_URL),
         }, config.DOUYIN_CREDIT)
@@ -140,36 +126,16 @@ class DesktopBilliardsApp:
         self.place_window()
         self.hotkeys = Hotkeys()
         root.after(20, self.start)
-        root.after(1500, self.check_updates)
-
-    @staticmethod
-    def make_rank():
-        """Ranking is optional: a missing or invalid server address just disables it."""
-        if config.RANK_URL:
-            try:
-                api = RankApi(config.RANK_URL, config.VERSION)
-                return RankController(api, RankSettings(data_directory() / 'rank.json'))
-            except (ValueError, OSError):
-                _write_log('rank.log', traceback.format_exc())
-        return RankController(None, None)
 
     @staticmethod
     def make_settings():
-        """Window layout and position, and the table-frame switch (kept across runs)."""
+        """窗口位置与台面开关，跨启动保留（纯本地 JSON，无网络、无凭据）。"""
         try:
-            return RankSettings(data_directory() / 'ui.json')
+            return JSONSettings(data_directory() / 'ui.json')
         except OSError:
-            return RankSettings(runtime_directory() / 'ui.json')
-
-    def refresh_rank_button(self):
-        if not self.rank.available:
-            self.panel.set_look('rank', '排名 —', 'off', enabled=False)
-            return
-        on = self.rank.enabled
-        self.panel.set_look('rank', '排名 开' if on else '排名 关', 'on' if on else 'off', enabled=True)
+            return JSONSettings(runtime_directory() / 'ui.json')
 
     def refresh_buttons(self):
-        self.refresh_rank_button()
         self.panel.set_look('guide', '辅助线 开' if self.guide_enabled else '辅助线 关',
                             'on' if self.guide_enabled else 'off')
         self.panel.set_look('felt', '台面 开' if self.felt_enabled else '台面 关')
@@ -194,24 +160,6 @@ class DesktopBilliardsApp:
     def remember_position(self):
         if self.root.state() == 'normal':
             self.settings.update(bar_x=self.root.winfo_x(), bar_y=self.root.winfo_y())
-
-    def offer_rank(self):
-        """Ask once, on the first run after the feature exists, whether to join the ranking."""
-        if self.closing or not self.rank.needs_prompt:
-            return
-        self.rank.mark_prompted()
-        if messagebox.askyesno('全球排名', RANK_INTRO, parent=self.root):
-            self.rank.set_enabled(True)
-        self.refresh_rank_button()
-
-    def toggle_rank(self):
-        if not self.rank.available:
-            return
-        if self.rank.enabled:
-            self.rank.set_enabled(False)
-        elif messagebox.askokcancel('全球排名', RANK_CONSENT, parent=self.root):
-            self.rank.set_enabled(True)
-        self.refresh_rank_button()
 
     def show_donation(self):
         if self.donation is not None and self.donation.winfo_exists():
@@ -251,47 +199,6 @@ class DesktopBilliardsApp:
         self.white_texture = texture
         if self.runner is not None:
             self.runner.overlay.request_white_texture(texture)
-
-    def check_updates(self, manual=False):
-        if self.closing or not self.panel.is_enabled('update'):
-            return
-        self.panel.set_look('update', '检查中…', enabled=False)
-
-        def fetch():
-            try:
-                info = fetch_update(config.UPDATE_URL, config.VERSION, source='manual' if manual else 'startup')
-            except Exception:
-                _write_log('update.log', traceback.format_exc())
-                self.update_results.put((False, None))
-            else:
-                self.update_results.put((True, info))
-
-        threading.Thread(target=fetch, name='Billiards-update', daemon=True).start()
-        self.root.after(100, self.finish_update_check, manual)
-
-    def finish_update_check(self, manual):
-        if self.closing:
-            return
-        try:
-            success, info = self.update_results.get_nowait()
-        except queue.Empty:
-            self.root.after(100, self.finish_update_check, manual)
-            return
-        self.panel.set_look('update', '检查更新', enabled=True)
-        if info:
-            self.show_update(info)
-        elif manual:
-            messagebox.showinfo(config.PRODUCT_NAME, '已是最新版' if success else '检查失败，请稍后重试',
-                                parent=self.root)
-
-    def show_update(self, info):
-        def download(dialog):
-            if webbrowser.open(info['download_url']):
-                dialog.destroy()
-            else:
-                messagebox.showerror('打开下载失败', '请检查默认浏览器设置。', parent=dialog)
-
-        show_update_dialog(self.root, config.VERSION, info, release_entries(info), download)
 
     # -- game lifecycle ----------------------------------------------------
     def start(self):
@@ -357,9 +264,6 @@ class DesktopBilliardsApp:
                             raise RuntimeError('无法启动桌面恢复守护。')
                         self.runner.request_show(self.session.snapshot, self.journal)
             else:
-                if not self.rank_offered:
-                    self.rank_offered = True
-                    self.root.after(800, self.offer_rank)
                 if not self.runner.overlay.input_suspended:
                     self.update_toolbar()
                 overlay = self.runner.overlay
@@ -398,19 +302,14 @@ class DesktopBilliardsApp:
                 return self.closing
 
     def observe_snapshots(self, overlay, snapshots):
-        """Use one batch for ranking and its latest immutable state for the UI."""
+        """把最新一帧不可变快照刷到工具条与结算窗。
+
+        排名摘除后不再需要按序重放整批快照，只有 ``snapshots[-1]`` 有意义；
+        批次本身仍由 :meth:`BilliardsRunner.take_snapshots` 提供，用于保证读到的
+        状态与序号来自同一帧。
+        """
         table = snapshots[-1]
         self.round_snapshot = table
-        # Enabling ranking mid-round must not replay pre-consent start events.
-        ranked = snapshots if self.rank.serial is not None else [table]
-        rank_failed = False
-        for snapshot in ranked:
-            rank_failed = False
-            try:
-                self.rank.observe(snapshot)
-            except Exception:
-                rank_failed = True
-                _write_log('rank.log', traceback.format_exc())
         minutes, seconds = divmod(table.round_seconds, 60)
         self.time_value.set(f'{minutes:02d}:{seconds:02d}')
         total, pocketed = table.icon_count, table.pocketed_icons
@@ -425,7 +324,7 @@ class DesktopBilliardsApp:
         self.count_value.set(str(total) if finished else f'{pocketed}/{total}')
         self.remaining_value.set(str(total - pocketed))
         try:
-            self.update_result_dialog(overlay, table, rank_failed=rank_failed)
+            self.update_result_dialog(overlay, table)
         except Exception:
             _write_log('result.log', traceback.format_exc())
 
@@ -534,7 +433,7 @@ class DesktopBilliardsApp:
                     self.show_toolbar_eye()
 
     # -- round result ------------------------------------------------------
-    def update_result_dialog(self, overlay, table, *, rank_failed=False):
+    def update_result_dialog(self, overlay, table):
         """Acknowledge a round only after its result window renders successfully."""
         serial = table.round_serial
         finished = table.state == 'finished'
@@ -561,27 +460,17 @@ class DesktopBilliardsApp:
         now = time.monotonic()
         if self.result_attempts >= 2 or now < self.result_retry_at:
             return
-        try:
-            rank_view = ({'phase': 'error', 'message': '排名暂时无法查询，本局成绩已显示。'}
-                         if rank_failed else self.rank.view(table))
-        except Exception:
-            _write_log('rank.log', traceback.format_exc())
-            rank_view = {'phase': 'error', 'message': '排名暂时无法查询，本局成绩已显示。'}
         view = {
             'time': format_duration(table.play_ms),
             'average': f'{average_seconds(table.play_ms, table.icon_count):.2f}',
             'balls': str(table.icon_count), 'shots': str(table.shots),
-            'note': overlay.ball_info, 'rank': rank_view,
+            'note': overlay.ball_info,
         }
         dialog = self.result_dialog
         try:
             if creating:
                 diag.log(f'result opening: serial={serial} root_state={self.root.state()}')
-                dialog = ResultDialog(self.root, {'again': self.play_again,
-                                                 'enable_rank': self.enable_rank_from_dialog,
-                                                 'leaderboard': self.show_leaderboard,
-                                                 'open_credit': self.open_credit},
-                                      config.CREDIT, config.SITE_TEXT)
+                dialog = ResultDialog(self.root, {'again': self.play_again})
             dialog.update(view)
         except Exception:
             self.result_attempts += 1
@@ -596,26 +485,11 @@ class DesktopBilliardsApp:
                 diag.log(f'result created and rendered: serial={serial}')
             self.result_attempts = 0
 
-    @staticmethod
-    def open_credit():
-        webbrowser.open(config.CREDIT_URL)
-
     def play_again(self):
         if self.result_dialog is not None:
             self.result_dialog.close()
             self.result_dialog = None
         self.restart()
-
-    def show_leaderboard(self):
-        if self.leaderboard_dialog is not None and self.leaderboard_dialog.alive():
-            self.leaderboard_dialog.top.lift()
-            self.leaderboard_dialog.top.focus_set()
-            return
-        self.leaderboard_dialog = LeaderboardDialog(self.root, self.rank.fetch_rankings)
-
-    def enable_rank_from_dialog(self):
-        if self.rank.available and not self.rank.enabled:
-            self.toggle_rank()
 
     def fail(self, error):
         self.show_toolbar()
@@ -646,7 +520,6 @@ class DesktopBilliardsApp:
                                    parent=self.root)
             return
         self.closing = True
-        self.rank.close()
         self.remember_position()
         self.hotkeys.close()
         ctypes.windll.kernel32.CloseHandle(self.instance_handle)

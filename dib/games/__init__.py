@@ -1,0 +1,97 @@
+"""玩法注册表 —— **新增第 8 款游戏只需要改这一个文件**。
+
+加一款玩法：
+
+1. 新建 ``dib/games/<id>.py``，写一个无参 ``main()``；
+2. 在下面的 ``GAMES`` 元组里加一条 :class:`GameSpec`；
+3. 完。启动器会自动多出一张卡片（入口模块不存在时卡片自动置灰，无需改启动器）。
+
+约定（详见 ``docs/COLLECTION_ARCHITECTURE.md``）：
+
+* 玩法在**自己的子进程**里运行，启动器只负责拉起与等待；
+* 谁 ``LayoutSession.begin()``，谁就必须在退出路径上 ``restore()``；
+* 只读玩法（``touches_icons=False``）也走 ``begin(overlay_only=True)``，
+  以便：① 拦住并发的台球实例；② 崩溃后看门狗有一个可落的 journal。
+"""
+from __future__ import annotations
+
+from .base import GameSpec, validate
+
+GAMES = validate((
+    GameSpec(
+        id='billiards',
+        title='台球',
+        subtitle='把桌面图标当球，瞄准蓄力打进袋',
+        accent='#69ddb3',
+        entry='dib.ui:main',
+        touches_icons=True,
+    ),
+    GameSpec(
+        id='fishing',
+        title='钓鱼',
+        subtitle='只读图标，零位移，最安全的解压玩法',
+        accent='#7cc6ff',
+        entry='dib.games.fishing:main',
+        touches_icons=False,
+    ),
+    GameSpec(
+        id='bowling',
+        title='保龄球',
+        subtitle='滚动图标撞倒一整排球瓶',
+        accent='#f2b880',
+        entry='dib.games.bowling:main',
+        touches_icons=True,
+    ),
+    GameSpec(
+        id='seesaw',
+        title='跷跷板',
+        subtitle='图标压上跷跷板，比谁的重量更大',
+        accent='#c9a7ff',
+        entry='dib.games.seesaw:main',
+        touches_icons=True,
+    ),
+    GameSpec(
+        id='dominoes',
+        title='多米诺',
+        subtitle='推倒第一张，看图标连锁倒下',
+        accent='#ff9aa2',
+        entry='dib.games.dominoes:main',
+        touches_icons=True,
+    ),
+    GameSpec(
+        id='snake',
+        title='贪吃蛇',
+        subtitle='图标变成蛇身，越吃越长',
+        accent='#ffd166',
+        entry='dib.games.snake:main',
+        touches_icons=True,
+    ),
+    GameSpec(
+        id='hanoi',
+        title='河内塔',
+        subtitle='图标当盘子，在柱子间搬来搬去',
+        accent='#8ce99a',
+        entry='dib.games.hanoi:main',
+        touches_icons=True,
+    ),
+))
+
+_TABLE = {game.id: game for game in GAMES}
+
+
+def by_id(identifier: str) -> GameSpec:
+    """按 id 取玩法；未知 id 抛 ``KeyError``（附带可用 id 列表，便于排查）。"""
+    try:
+        return _TABLE[identifier]
+    except KeyError:
+        raise KeyError(f'未知玩法 {identifier!r}；可用：{", ".join(_TABLE)}') from None
+
+
+def available(games=GAMES):
+    """已实现（入口模块存在）的玩法子集，启动器用它决定卡片是否可点。"""
+    return tuple(game for game in games if game.available())
+
+
+def run(identifier: str) -> None:
+    """运行一款玩法（``--game <id>`` 子进程的入口）。"""
+    by_id(identifier).launch()

@@ -1,5 +1,17 @@
 # 桌面图标台球 · Desktop Icon Billiards
 
+> **本仓库是「桌面图标游戏厅」的合集化分支（fork）。**
+> 底座来自上游「桌面图标台球」v0.2.4（MIT，作者 **LXG**，仓库
+> [liuxiaogang-com/desktop-icon-billiards](https://github.com/liuxiaogang-com/desktop-icon-billiards)），
+> 我们把它扩展成「启动器 + 7 款桌面图标小游戏」的合集，并摘除了全球排名、排行榜、
+> 自动更新与分享成绩卡（纯本地运行、零网络请求）。
+>
+> 架构、目录结构、玩法注册机制、构建与环境说明见
+> [docs/COLLECTION_ARCHITECTURE.md](docs/COLLECTION_ARCHITECTURE.md)。
+>
+> 下面「下载 / 玩法 / 全球排名」等段落仍是**上游原稿**：其中排名、排行榜、检查更新
+> 相关功能在本分支已删除，文案待重写；台球玩法与还原逻辑保持上游行为不变。
+
 **把 Windows 桌面图标摆成一局台球。** 在桌面上移动鼠标瞄准，按住左键蓄力，松手击球。图标保留自己的缩略图，会滚动、碰撞和入袋。退出后，桌面恢复原样。
 
 Windows 10 / 11 x64 · 单文件 EXE · MIT

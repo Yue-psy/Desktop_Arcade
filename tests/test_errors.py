@@ -1,19 +1,18 @@
 """Error dialogs must say where the failure happened, not just what it was."""
 import unittest
 
+from dib.panel import average_seconds
 from dib.ui import describe_error
-from dib.update import version_tuple
 
 
 class DescribeErrorTests(unittest.TestCase):
     def test_reports_the_location_inside_the_package(self):
         try:
-            version_tuple('not a version')
-        except ValueError as error:
+            average_seconds('not a number', 4)
+        except TypeError as error:
             text = describe_error(error)
-        self.assertIn('version must use major.minor.patch', text)
-        self.assertIn('update.py:', text)
-        self.assertIn('in version_tuple', text)
+        self.assertIn('panel.py:', text)
+        self.assertIn('in average_seconds', text)
         self.assertIn('error.log', text)
 
     def test_falls_back_to_the_last_frame_outside_the_package(self):

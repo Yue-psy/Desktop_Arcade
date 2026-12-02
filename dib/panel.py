@@ -1,24 +1,20 @@
-"""Windows made of plain Tk widgets: the main panel, the shareable result window and the update dialog.
+"""纯 Tk 控件组成的窗口：主工具条与清台结算面板。
 
-Only widgets live here. The game logic stays in :mod:`dib.ui`, which fills the string
-variables and supplies the callbacks, so every window can also be previewed on its own.
+这里只有控件。游戏逻辑仍在 :mod:`dib.ui`，由它填充字符串变量并提供回调，
+所以每个窗口都能单独预览。
 
-The main panel is a single borderless toolbar with all actions visible.
+合集化改造：原版的「分享成绩卡」窗与「软件更新」窗已随 card / release_notes / update
+一起摘除，:class:`ResultDialog` 改为纯本地成绩摘要面板，不再渲染 Pillow 图片。
 """
 from __future__ import annotations
 
-import os
 import tkinter as tk
 from tkinter import ttk
 
 import win32api
 import win32con
-import win32gui
 
-from PIL import Image, ImageTk
-
-from . import card, diag
-from .release_notes import note_blocks
+from . import config, diag
 
 BG = '#0e1a18'
 CARD = '#152623'
@@ -49,6 +45,16 @@ def format_duration(milliseconds):
     hours, minutes = divmod(minutes, 60)
     clock = f'{hours}:{minutes:02d}:{seconds:02d}' if hours else f'{minutes:02d}:{seconds:02d}'
     return f'{clock}.{centiseconds:02d}'
+
+
+def average_seconds(milliseconds, count):
+    """平均每个图标耗时（秒）。原先挂在 rank 模块上，排名摘除后落到这里。
+
+    ``count`` 为 0 时返回 0.0，避免空桌面导致的除零。
+    """
+    if not count:
+        return 0.0
+    return milliseconds / count / 1000
 
 
 class Pill(tk.Label):
@@ -111,10 +117,8 @@ class MainPanel:
 
     DEFAULT_LOOK = {
         'guide': {'text': '辅助线 开', 'kind': 'on'},
-        'rank': {'text': '排名', 'kind': 'off'},
         # 'hide': {'text': '隐藏', 'kind': 'soft'},
         'felt': {'text': '台面 开', 'kind': 'ghost'},
-        'update': {'text': '检查更新', 'kind': 'ghost'},
     }
 
     def __init__(self, root, version, callbacks, credit=''):
@@ -144,10 +148,7 @@ class MainPanel:
                 (('guide', '辅助线', 'toggle_guide', 'on'),
                  ('felt', '台面', 'toggle_felt', 'ghost'),
                  ('white', '白球外观', 'white_ball', 'ghost')),
-                (('rank', '排名', 'toggle_rank', 'off'),
-                 ('leaderboard', '排行榜', 'leaderboard', 'soft')),
-                (('update', '检查更新', 'check_updates', 'ghost'),
-                 ('donate', '打赏', 'donate', 'gold'))):
+                (('donate', '打赏', 'donate', 'gold'),)):
             group = tk.Frame(functions, bg=BG)
             groups.append(group)
             self._draggable(group)
@@ -220,98 +221,77 @@ class MainPanel:
 
 
 class ResultDialog:
-    """The round-end window: a preview of the shareable result card and the buttons to share it.
+    """清台完成面板：纯本地成绩摘要 + 再来一局。
 
-    :meth:`update` takes a ``view`` dict and may be called every frame; the card is only redrawn
-    when the view changes. Keys: ``time``, ``average``, ``balls``, ``shots``, ``note`` and
-    ``rank`` (phase ``off`` / ``unavailable`` / ``skipped`` / ``pending`` / ``ok`` / ``error``).
+    与原版《分享成绩卡》窗的区别：不再渲染 Pillow 成绩卡、不再有排行榜/排名降级按钮，
+    也没有保存图片/复制图片（那两条路径都依赖已摘除的 ``dib.card``）。
+
+    保留 ``alive()`` / ``close()`` / ``update(view)`` 三个方法，因为 :mod:`dib.ui` 的
+    渲染重试与「用户主动关闭后不重开」逻辑依赖它们。
+
+    ``view`` 的键：``time`` / ``average`` / ``balls`` / ``shots`` / ``note``。
     """
 
-    PREVIEW = (600, 750)
+    FIELDS = (('time', '总用时'), ('average', '平均每球'), ('balls', '图标数'), ('shots', '击球次数'))
 
-    def __init__(self, root, callbacks, credit='', site=''):
+    def __init__(self, root, callbacks):
         self.callbacks = callbacks
-        self.credit = credit
-        self.site = site
-        self.image = None
-        self.photo = None
-        self.last = None
-        self.folder = None
         self.root = root
+        self.last = None
+        self.values = {}
         self.top = tk.Toplevel(root)
         try:
-            self._build(root, callbacks)
+            self._build(root)
         except Exception:
             self.close()
             raise
 
-    def _build(self, root, callbacks):
+    def _build(self, root):
         top = self.top
         top.title('清台完成')
-        for event in ('<Map>', '<Unmap>', '<Destroy>'):
-            top.bind(event, lambda e, name=event: diag.log(f'result window event: {name}')
-                     if e.widget is top else None, add='+')
         top.configure(bg=BG)
         top.transient(root)
         top.resizable(False, False)
-        top.iconbitmap(str(card.LOGO.with_suffix('.ico')))
-        shell = tk.Frame(top, bg=BG)
+        try:
+            top.iconbitmap(str(config.ICON_PATH))
+        except tk.TclError:
+            pass
+        shell = tk.Frame(top, bg=BG, padx=20, pady=16)
         shell.pack(fill='both', expand=True)
-
-        self.photo = ImageTk.PhotoImage(Image.new('RGB', self.PREVIEW, CARD), master=top)
-        self.preview = tk.Label(shell, image=self.photo, bg=BG, bd=0)
-        self.preview.pack()
-
-        if callbacks.get('leaderboard'):
-            Pill(shell, '查看排行榜  ›', callbacks['leaderboard'], 'ghost', pady=8).pack(fill='x')
-
-        share = tk.Frame(shell, bg=BG, padx=12, pady=12)
-        share.pack(fill='x')
-        for column, (text, command, kind) in enumerate((
-                ('保存图片', self.save, 'soft'), ('复制图片', self.copy, 'soft'),
-                ('再来一局', callbacks['again'], 'primary'))):
-            share.columnconfigure(column, weight=1, uniform='actions')
-            Pill(share, text, command, kind, bold=kind == 'primary', padx=8, pady=11).grid(
-                row=0, column=column, sticky='ew', padx=(0 if column == 0 else 6, 0 if column == 2 else 6))
-        status = self.status = tk.Frame(shell, bg=BG, height=30)
-        status.pack_propagate(False)
-        self.feedback_text = tk.StringVar(top)
-        self.feedback = tk.Label(status, textvariable=self.feedback_text, font=(FONT, 8), fg=MUTED, bg=BG,
-                                 anchor='w', justify='left')
-        self.feedback.pack(side='left', fill='x', expand=True)
-        self.feedback.bind('<ButtonRelease-1>', lambda event: self.open_folder())
-
-        self.offer = Pill(status, '开启全球排名', callbacks['enable_rank'], 'ghost', padx=0, pady=0)
+        tk.Label(shell, text='清台完成', font=(FONT, 15, 'bold'), fg=TEXT, bg=BG).pack(anchor='w')
+        self.note_text = tk.StringVar(top, value='')
+        tk.Label(shell, textvariable=self.note_text, font=(FONT, 9), fg=MUTED, bg=BG).pack(anchor='w', pady=(2, 0))
+        grid = tk.Frame(shell, bg=BG)
+        grid.pack(fill='x', pady=(14, 16))
+        for column, (key, title) in enumerate(self.FIELDS):
+            box = tk.Frame(grid, bg=BG)
+            box.grid(row=0, column=column, sticky='w', padx=(0, 22))
+            tk.Label(box, text=title, font=(FONT, 8), fg=MUTED, bg=BG).pack(anchor='w')
+            variable = tk.StringVar(top, value='—')
+            tk.Label(box, textvariable=variable, font=(NUMBERS, 14), fg=TEXT, bg=BG).pack(anchor='w')
+            self.values[key] = variable
+        actions = tk.Frame(shell, bg=BG)
+        actions.pack(fill='x')
+        Pill(actions, '再来一局', self.callbacks['again'], 'primary', bold=True,
+             padx=14, pady=9).pack(side='right')
+        Pill(actions, '关闭', self.close, 'soft', padx=14, pady=9).pack(side='right', padx=(0, 8))
         top.bind('<Escape>', lambda event: self.close())
         top.protocol('WM_DELETE_WINDOW', self.close)
         top.update_idletasks()
-        self._fit_screen(root)
+        self._centre()
         top.lift()
 
-    def _fit_screen(self, root):
-        # Use the toolbar's monitor and its work area (excluding the taskbar),
-        # with measured native borders and DPI-scaled controls rather than a fixed height.
-        monitor = win32api.MonitorFromPoint((root.winfo_rootx(), root.winfo_rooty()),
-                                           win32con.MONITOR_DEFAULTTONEAREST)
-        left, upper, right, bottom = win32api.GetMonitorInfo(monitor)['Work']
+    def _centre(self):
+        """在工具条所在显示器的可用区域内居中（排除任务栏）。"""
         top = self.top
-        hwnd = win32gui.GetAncestor(top.winfo_id(), win32con.GA_ROOT)
-        x0, y0, x1, y1 = win32gui.GetWindowRect(hwnd)
-        border_w = x1 - x0 - top.winfo_width()
-        border_h = y1 - y0 - top.winfo_height()
-        extra_w = top.winfo_reqwidth() - self.photo.width() + border_w
-        extra_h = top.winfo_reqheight() - self.photo.height() + border_h
-        scale = min(1, (right - left - extra_w - 32) / self.PREVIEW[0],
-                    (bottom - upper - extra_h - 32) / self.PREVIEW[1])
-        self.preview_size = (max(1, int(self.PREVIEW[0] * scale)), max(1, int(self.PREVIEW[1] * scale)))
-        frame = self.image.resize(self.preview_size, Image.Resampling.LANCZOS) if self.image else Image.new('RGB', self.preview_size, CARD)
-        self.photo = ImageTk.PhotoImage(frame, master=top)
-        self.preview.configure(image=self.photo)
+        x, y = getattr(self.root, 'winfo_rootx')(), getattr(self.root, 'winfo_rooty')()
+        monitor = win32api.MonitorFromPoint((x, y), win32con.MONITOR_DEFAULTTONEAREST)
+        left, upper, right, bottom = win32api.GetMonitorInfo(monitor)['Work']
         top.update_idletasks()
-        width, height = top.winfo_reqwidth() + border_w, top.winfo_reqheight() + border_h
-        x = left + max(0, (right - left - width) // 2)
-        y = upper + max(0, (bottom - upper - height) // 2)
-        top.geometry(f'+{x}+{y}')
+        width, height = top.winfo_reqwidth(), top.winfo_reqheight()
+        screen_x = left + max(0, (right - left - width) // 2)
+        screen_y = upper + max(0, (bottom - upper - height) // 2)
+        top.geometry(f'+{screen_x}+{screen_y}')
 
     def alive(self):
         return self.top is not None and self.top.winfo_exists()
@@ -323,149 +303,14 @@ class ResultDialog:
         self.top = None
 
     def update(self, view):
+        """可每帧调用；只有 view 变化时才真正刷新控件。"""
         if not self.alive() or view == self.last:
             return
-        image = card.render_card(view, credit=self.credit, site=self.site)
-        previous, previous_image = self.last, self.image
-        self.last, self.image = view, image
-        try:
-            if view['rank']['phase'] == 'off':
-                self.offer.pack(side='right')
-            else:
-                self.offer.pack_forget()
-            self._layout_status()
-        except Exception:
-            self.last, self.image = previous, previous_image
-            raise
-        diag.log(f'result rendered: rank_phase={view["rank"]["phase"]} '
-                 f'window_state={self.top.state()} visible={self.top.winfo_viewable()}')
-
-    def _layout_status(self):
-        if self.feedback_text.get() or (self.last and self.last['rank']['phase'] == 'off'):
-            self.status.pack(fill='x', padx=12, pady=(0, 8))
-        else:
-            self.status.pack_forget()
+        for key, variable in self.values.items():
+            variable.set(str(view.get(key, '—')))
+        self.note_text.set(view.get('note') or '')
+        self.last = view
         self.top.update_idletasks()
-        self._fit_screen(self.root)
-
-    def save(self):
-        if self.image is None:
-            return
-        try:
-            path = card.save_card(self.image)
-        except OSError as error:
-            self._say(f'保存失败：{error}', MUTED)
-            return
-        self.folder = path.parent
-        self._say('已保存，点此打开所在文件夹', ACCENT)
-
-    def copy(self):
-        if self.image is None:
-            return
-        try:
-            card.copy_card(self.image)
-        except Exception:  # the clipboard can be locked by another program
-            self._say('复制失败，请改用「保存图片」', WARN)
-            return
-        self._say('已复制，可直接粘贴到微信、QQ 或帖子里', ACCENT)
-
-    def open_folder(self):
-        if self.folder is not None:
-            try:
-                os.startfile(self.folder)
-            except OSError:
-                pass
-
-    def _say(self, text, colour):
-        self.feedback_text.set(text)
-        self._layout_status()
-        self.feedback.configure(fg=colour, cursor='hand2' if self.folder is not None and '点此' in text else 'arrow')
-
-
-def show_update_dialog(root, current, info, entries, on_download):
-    """Native, display-only rich release notes with fixed header/footer."""
-    dialog = tk.Toplevel(root)
-    dialog.withdraw()
-    dialog.title('软件更新')
-    dialog.configure(bg=BG)
-    if root.state() != 'withdrawn':
-        dialog.transient(root)
-    dialog.resizable(True, True)
-    scale = max(1., root.winfo_fpixels('1i') / 96)
-    pad = round(18 * scale)
-    try:
-        dialog.iconbitmap(str(card.LOGO.with_suffix('.ico')))
-    except tk.TclError:
-        pass
-    shell = tk.Frame(dialog, bg=BG, padx=pad, pady=pad)
-    shell.pack(fill='both', expand=True)
-    header = tk.Frame(shell, bg=BG)
-    header.pack(fill='x', pady=(0, round(12 * scale)))
-    tk.Label(header, text='更新内容', font=(FONT, 13, 'bold'), fg=TEXT, bg=BG).pack(side='left')
-    tk.Label(header, text=f'当前 v{current}', font=(FONT, 9), fg=MUTED, bg=BG).pack(side='right')
-
-    footer = tk.Frame(shell, bg=BG)
-    footer.pack(side='bottom', fill='x', pady=(round(12 * scale), 0))
-    Pill(footer, '下载更新', lambda: on_download(dialog), 'primary', bold=True,
-         padx=20, pady=10).pack(side='right')
-    Pill(footer, '稍后', dialog.destroy, 'soft', padx=18, pady=10).pack(side='right', padx=(0, 10))
-    body = tk.Frame(shell, bg=CARD, highlightthickness=1, highlightbackground='#29443c')
-    body.pack(fill='both', expand=True)
-    notes = tk.Text(body, width=38, height=10, wrap='word', bg=CARD, fg=TEXT, relief='flat', bd=0,
-                    highlightthickness=0, padx=round(18 * scale), pady=round(14 * scale),
-                    font=(FONT, 10), spacing1=2, spacing3=round(9 * scale), cursor='arrow',
-                    insertwidth=0, selectbackground='#2b4a44')
-    scrollbar = ttk.Scrollbar(body, orient='vertical', command=notes.yview, style='Dark.Vertical.TScrollbar')
-    notes.configure(yscrollcommand=scrollbar.set)
-    scrollbar.pack(side='right', fill='y')
-    notes.pack(side='left', fill='both', expand=True)
-    notes.tag_configure('body', foreground='#c4d9d2')
-    notes.tag_configure('heading', font=(FONT, 12, 'bold'), foreground=TEXT,
-                        spacing1=round(12 * scale), spacing3=round(8 * scale))
-    notes.tag_configure('version', font=(NUMBERS, 13, 'bold'), foreground=ACCENT,
-                        spacing1=round(18 * scale), spacing3=round(12 * scale))
-    notes.tag_configure('first_version', spacing1=0)
-    notes.tag_configure('date', font=(FONT, 9), foreground=MUTED)
-    notes.tag_configure('list', lmargin1=0, lmargin2=round(19 * scale), foreground='#c4d9d2')
-    notes.tag_configure('quote', foreground=MUTED, lmargin1=round(12 * scale), lmargin2=round(12 * scale))
-    notes.tag_configure('bold', font=(FONT, 10, 'bold'), foreground=TEXT)
-    notes.tag_configure('code', font=('Consolas', 10), foreground=ACCENT, background='#203a32')
-    notes.tag_configure('space', font=(FONT, 3), spacing1=0, spacing3=0)
-
-    def render():
-        notes.configure(state='normal')
-        notes.delete('1.0', 'end')
-        for index, entry in enumerate(entries):
-            tags = ('version', 'first_version') if index == 0 else ('version',)
-            notes.insert('end', f'v{entry["version"]}'+ ('  ·  最新版本' if index == 0 else ''), tags)
-            if entry.get('date'):
-                notes.insert('end', f'    {entry["date"]}', (*tags, 'date'))
-            notes.insert('end', '\n', tags)
-            for kind, spans in note_blocks(entry['notes'] or '暂无更新说明'):
-                if kind == 'space':
-                    notes.insert('end', '\n', 'space')
-                    continue
-                for text, style in spans:
-                    tags = (kind, style) if style and not (kind == 'heading' and style == 'bold') else (kind,)
-                    notes.insert('end', text, tags)
-                notes.insert('end', '\n', kind)
-        notes.configure(state='disabled')
-        notes.yview_moveto(0)
-
-    render()
-    dialog.bind('<Escape>', lambda event: dialog.destroy())
-    dialog.update_idletasks()
-    monitor = win32api.MonitorFromPoint((root.winfo_rootx(), root.winfo_rooty()),
-                                       win32con.MONITOR_DEFAULTTONEAREST)
-    left, top, right, bottom = win32api.GetMonitorInfo(monitor)['Work']
-    # Leave space for native borders and taskbar, including high-DPI small displays.
-    width = max(1, min(round(620 * scale), right - left - round(32 * scale)))
-    height = max(1, min(round(520 * scale), bottom - top - round(64 * scale)))
-    dialog.minsize(min(width, round(400 * scale)), min(height, round(280 * scale)))
-    dialog.maxsize(width, height)
-    x = left + (right - left - width) // 2
-    y = top + (bottom - top - height) // 2
-    dialog.geometry(f'{width}x{height}+{x}+{y}')
-    dialog.deiconify()
-    dialog.lift()
-    return dialog
+        self._centre()
+        diag.log(f'result rendered: time={view.get("time")} '
+                 f'window_state={self.top.state()} visible={self.top.winfo_viewable()}')

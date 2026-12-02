@@ -1,0 +1,638 @@
+# 桌面图标游戏厅 —— 合集化架构说明
+
+> 本文是 `desktop-icon-games` 这一次改造的**唯一事实来源**。所有结论都在本机实测过；
+> 未实测的部分统一收敛在最后一节「已验证 / 未验证」，请勿把未验证项当成已成立。
+
+## 0. 结论先行
+
+| 问题 | 结论 |
+| --- | --- |
+| 路线 | fork 上游 `desktop-icon-billiards` v0.2.4（MIT），**保留 LICENSE 与 LXG 署名**，改造成 7 款玩法合一个 exe |
+| 启动器 | 新增 `dib/launcher.py`，普通 Tk 窗口卡片墙，**不碰任何图标**；点卡片拉起 `--game <id>` **子进程** |
+| 玩法隔离 | 一款玩法 = 一个子进程。进程边界把「谁 `begin` 谁 `restore`」的责任切干净 |
+| 首款新玩法 | 钓鱼（零位移、只读），接入规格见第 7 节 |
+| 排名 / 排行榜 / 自动更新 / 成绩卡 | 已**物理删除**（5 个模块 + 4 个测试 + 3 个数据文件），程序零网络 |
+| 打包 | 上游 `build.ps1` 需要 `pwsh` 7，本机没有；已替换为纯 Python 的 `build.py`（+ `build.bat` 双击入口） |
+| 环境 | 本机自带 Python **缺 tkinter**，必须用 uv 拉取的 3.13.18；三个依赖均已装好并验证 |
+| 测试 | 摘除后 `python -m unittest discover -s tests -t . -v` → **103 tests OK** |
+
+三条不可动摇的工程红线：
+
+1. **启动器进程永不写桌面坐标**。它不创建 `LayoutSession`，只 `Popen` 一个玩法进程。
+2. **谁 `begin()` 谁 `restore()`**，且 `restore()` 成功之前不得销毁窗口。
+3. **上游署名不得删除**：`LICENSE`、`dib/config.py` 的 `AUTHOR/CREDIT/UPSTREAM_*`、
+   桌面水印、启动器页脚的 `上游 GitHub@liuxiaogang-com（MIT）`。
+
+---
+
+## 1. 目录结构（精确到文件）
+
+改造后的仓库（`.venv/`、`build/`、`dist/`、`__pycache__` 为产物，不入库）：
+
+```
+desktop-icon-games/
+├── app.pyw                     # 入口：三分支分发（启动器 / --game <id> / --watchdog ...）
+├── build.py                    # ★新增 纯 Python 打包脚本，替代 build.ps1
+├── build.bat                   # ★新增 双击入口（ASCII-only，cmd 代码页安全）
+├── DesktopIconGames.spec       # ★改名 来自 DesktopIconBilliards.spec
+├── requirements.txt            # 运行依赖（未改：Pillow / pywin32 / comtypes）
+├── requirements-build.txt      # 构建依赖（= requirements.txt + pyinstaller 6.22.3）
+├── pyproject.toml              # ★改 项目名 desktop-icon-games，packages 加 dib.games
+├── run.cmd                     # ★改 直接用 .venv 的 pythonw 跑 app.pyw
+├── LICENSE                     # 原样保留（MIT，LXG）—— 不可改
+├── README.md                   # 上游说明（见首页「关于本仓库」）
+├── RELEASE.md
+├── .gitignore
+│
+├── assets/
+│   ├── desktop-icon-billiards.ico   # exe 图标（spec 引用，暂沿用上游图标）
+│   ├── desktop-icon-billiards.png   # 图标源图（tools/make_icon.py 用来重生成 .ico）
+│   └── donation.jpg                 # 打赏图（功能保留）
+│
+├── docs/
+│   ├── COLLECTION_ARCHITECTURE.md   # ★本文
+│   └── images/                      # 上游截图（result-card.png 已属已删功能，仅作历史）
+│
+├── dib/                        # 包本体
+│   ├── __init__.py             # ★改 产品定位 + __version__ = '0.1.0'
+│   ├── config.py               # ★改 产品身份 / 删排名与更新常量 / 保留上游署名
+│   ├── paths.py                # ★改 运行时目录 → DesktopIconGames
+│   ├── settings.py             # ★新增 纯本地 JSON 设置（原 rank.RankSettings 迁出）
+│   ├── app.pyw → 见上
+│   │
+│   ├── launcher.py             # ★新增 卡片墙（唯一的主界面）
+│   ├── games/
+│   │   ├── __init__.py         # ★新增 玩法注册表 —— 新增玩法只改这一个文件
+│   │   └── base.py             # ★新增 GameSpec 数据契约 + 注册表自检
+│   │
+│   │   ── 通用底座（与玩法无关，可复用）──────────────────
+│   ├── shell.py                #   ShellDesktop + LayoutSession + atomic_json + PendingRecovery
+│   ├── overlay.py              #   桌面分层窗口；通用件见第 7 节
+│   ├── watchdog.py             #   独立进程守护：GUI 挂了按 journal 还原
+│   ├── paths.py / diag.py / display.py / instance.py / hotkeys.py / wallpaper.py
+│   ├── panel.py                # ★改 Tk 控件（工具条 + 结算面板）；已去成绩卡与更新窗
+│   ├── body.py / art.py / balls.py / white_ball.py
+│   │
+│   │   ── 台球玩法本体（本批不改逻辑）──────────────────
+│   ├── ui.py                   #   台球工具条 + 生命周期（= 台球这一款玩法的 main）
+│   ├── runner.py               #   60fps 动画线程（与台球强耦合，本批不动）
+│   └── table.py                #   台球物理
+│
+├── tests/                      # 单元测试
+│   ├── __init__.py
+│   ├── test_games_registry.py  # ★新增 注册表：7 款、唯一性、缺模块只置灰
+│   ├── test_toolbar.py         # ★改 按钮集合已去 rank/leaderboard/update
+│   ├── test_round_snapshot.py  # ★改 结算 view 去掉 rank 键
+│   ├── test_errors.py          # ★改 不再依赖 dib.update
+│   ├── test_art.py  test_balls.py  test_desktop_windows.py  test_display_input.py
+│   ├── test_icon_loading.py  test_logging.py  test_overlay_cache.py  test_paths.py
+│   ├── test_round_actions.py  test_shell_desktop.py  test_stealth_toolbar.py
+│   ├── test_table.py  test_table_links.py  test_white_ball.py
+│   └── (已删除) test_rank.py  test_update.py  test_card.py  test_release_notes.py
+│
+└── tools/
+    ├── gen_version_info.py     # ★改 版本资源里的产品名/文件名
+    ├── make_icon.py            # 由 png 生成 ico
+    └── verify_desktop.py       # 人工联调用的桌面校验脚本
+```
+
+**已删除的文件（不要尝试恢复）**
+
+| 文件 | 行数 | 原因 |
+| --- | --- | --- |
+| `dib/rank.py` | 473 | 全球排名客户端（网络、设备指纹、签名） |
+| `dib/leaderboard.py` | 205 | 排行榜窗口 |
+| `dib/update.py` | 115 | 自动更新检查（网络） |
+| `dib/card.py` | 281 | 分享成绩卡（Pillow 渲染 + 剪贴板） |
+| `dib/release_notes.py` | 36 | 更新说明 Markdown 解析（只被更新窗用） |
+| `update.json` / `update.example.json` | — | 更新源数据 |
+| `docs/UPDATE.md` | — | 更新发布流程文档 |
+| `build.ps1` | 176 | 硬依赖 `pwsh -Version 7.0`，本机不可用 |
+| `tests/test_rank.py` 等 4 个 | 855 | 随被测模块删除 |
+
+---
+
+## 2. 启动器与玩法：调用关系、退出与还原时序
+
+### 2.1 为什么是子进程，而不是同进程多 Tk root
+
+| 方案 | 评价 |
+| --- | --- |
+| 同进程、多 `tk.Tk()` | ❌ 两个 Tk root 会抢事件循环与 DPI 上下文；台球 `ui.main()` 内部自建 root，改造它＝重写入口 |
+| 同进程、Tk root + `Toplevel` | ⚠️ 台球要拆 `main()`，违反「本批不重写台球」；且崩溃会一起带走启动器 |
+| **子进程（已采纳）** | ✅ 台球零改动；`sys.executable` 冻结后就是自身 exe，天然「一个 exe」；崩溃隔离；`restore()` 责任与进程边界一致 |
+
+`app.pyw` 的分发（已在代码中实现）：
+
+```python
+--watchdog <journal> <session> <pid>   →  dib.watchdog.main()      # 最优先，import Tk 之前
+--game <id>                            →  dib.games.run(id)        # 玩法子进程角色
+(无参数)                                →  dib.launcher.main()      # 启动器
+```
+
+### 2.2 完整时序
+
+```
+[进程 0] 启动器 dib.launcher
+    │  只读 dib.games.GAMES 渲染卡片；不创建 LayoutSession
+    │
+    ├─ 用户点「台球」
+    │     Launcher.launch(spec)
+    │        ├─ Popen([exe, '--game', 'billiards'])      ← [进程 A] 玩法
+    │        └─ root.withdraw()                          启动器退到后台
+    │
+    ├─ [进程 A] app.main() → dib.games.run('billiards') → dib.ui.main()
+    │     session = LayoutSession(ShellDesktop(), %TEMP%\DesktopIconGames\layout.json)
+    │     session.restore()                    ← 先清掉上次崩溃留下的 active journal
+    │     session = LayoutSession(...); session.begin(overlay_only=True)
+    │     watchdog = Popen([exe, '--watchdog', journal, sid, pid])   ← [进程 B]
+    │     游戏循环（Tk mainloop + 60fps 线程，坐标准确性由 session.apply 兜底）
+    │     退出：Esc / Ctrl+Alt+X / 关窗
+    │        → runner.stop() → session.restore()   ← 必须先成功
+    │        → root.destroy()；进程 A 结束；进程 B 看到 active=False 后自然退出
+    │
+    └─ [进程 0] Launcher.poll() 发现 A 已退出
+          → root.deiconify() / lift() / focus_force()
+          → 若退出码 ≠ 0，弹提示：「异常退出，重新打开任意玩法会自动恢复原位置」
+```
+
+### 2.3 谁能创建 `LayoutSession`（责任矩阵）
+
+| 角色 | 创建 session | `begin()` | `apply()`（写坐标） | `restore()` | 看门狗 |
+| --- | --- | --- | --- | --- | --- |
+| 启动器 `dib/launcher.py` | ❌ 永不 | ❌ | ❌ | ❌ | ❌ |
+| 台球 `dib/ui.py` | ✅ | ✅ `overlay_only=True` | ✅（`table` 的偏移） | ✅ 关窗路径 | ✅ |
+| 钓鱼（待实现） | ✅ | ✅ `overlay_only=True` | ❌ **禁止** | ✅ 关窗路径 | ✅ |
+| 看门狗 `dib/watchdog.py` | ✅ 只在父进程消失后 | ❌ | ❌ | ✅ | — |
+
+**为什么只读玩法也要 `begin(overlay_only=True)`**：它做三件事，代价却几乎为零。
+
+1. 写 journal 并置 `active=True` → 与台球互斥：并发启动时第二次会拿到
+   `PendingRecovery`，而不是两个进程同时接管桌面；
+2. 崩溃后 journal 里留有 `owner_pid` 与 `session_id`，看门狗有东西可读、可落盘；
+3. `overlay_only=True` 时 `begin()` **不改视图标志**、`restore()` 只把 `active` 置 False，
+   不调用 `move()`，因此对桌面零副作用。
+
+### 2.4 异常路径
+
+| 场景 | 结果 |
+| --- | --- |
+| 正常退出 | `restore()` 成功 → journal `active=False`；图标一位不差 |
+| `restore()` 抛 `PendingRecovery`（分辨率变了/位置没还原全） | `ui.close()` 直接 `messagebox.showwarning` 并**拒绝退出**，让用户重试；journal 保留 |
+| 进程 A 被强杀 / 崩溃 | 进程 B（看门狗）检测到父进程句柄 signaled → `LayoutSession(...).restore()`，写 `*.watchdog-recovered.json` |
+| 看门狗也挂了 | 下次启动任意玩法时，第一条 `session.restore()` 会把残留 journal 清掉 |
+| 启动器崩了 | 与桌面无关；玩法进程继续，退出时照常 `restore()` |
+
+---
+
+## 3. 玩法注册机制（新增第 8 款只改一处）
+
+**唯一注册点：`dib/games/__init__.py` 的 `GAMES` 元组。**
+
+```python
+GAMES = validate((
+    GameSpec(id='billiards', title='台球', subtitle='…', accent='#69ddb3',
+             entry='dib.ui:main', touches_icons=True),
+    GameSpec(id='fishing',   title='钓鱼', subtitle='…', accent='#7cc6ff',
+             entry='dib.games.fishing:main', touches_icons=False),
+    # … 共 7 条
+))
+```
+
+`GameSpec`（`dib/games/base.py`）字段：`id / title / subtitle / accent / entry / touches_icons`。
+
+加第 8 款游戏的全部动作：
+
+1. 新建 `dib/games/<id>.py`，写一个无参 `main()`；
+2. 在 `GAMES` 里加一条 `GameSpec`；
+3. 在 `DesktopIconGames.spec` 的 `hiddenimports` 补一行 `'dib.games.<id>'`
+   （PyInstaller 静态分析看不到惰性导入，必须显式列出）；
+4. 完。启动器自动多一张卡片，**不需要改 `launcher.py`**。
+
+两个设计细节：
+
+* **`available()` 用 `importlib.util.find_spec`，不 import 模块**。
+  所以「注册表里列了 7 款，但只实现了 1 款」是合法状态：未实现的卡片自动置灰「开发中」，
+  不会因为 `ModuleNotFoundError` 让启动器崩掉。这条有单测守着
+  （`tests/test_games_registry.py::test_a_missing_entry_module_only_greys_out_its_card`）。
+* **`validate()` 在导入时自检**：id 唯一且符合 `[a-z][a-z0-9_]*`、文案非空、
+  颜色是 `#RRGGBB`、入口是 `模块:函数`。宁可启动就抛错，也不要渲染出一张点不动的空卡片。
+
+当前状态（实测）：
+
+```
+可点玩法: billiards
+未实现(置灰): fishing, bowling, seesaw, dominoes, snake, hanoi
+```
+
+---
+
+## 4. `rank / leaderboard / update / card` 摘除清单
+
+目标是「纯本地、零网络」。以下每一项都已**实际执行**，不是待办。
+
+### 4.1 删除的文件
+
+见第 1 节表格（5 个模块 + 4 个测试 + `update.json` / `update.example.json` / `docs/UPDATE.md` / `build.ps1`）。
+
+### 4.2 断掉的 import（逐条）
+
+| 文件 | 原 import | 处理 |
+| --- | --- | --- |
+| `dib/ui.py` | `from .leaderboard import LeaderboardDialog` | 删 |
+| `dib/ui.py` | `from .rank import RankApi, RankController, RankSettings, average_seconds, data_directory` | 拆解：`JSONSettings`/`data_directory` → `from .settings import …`；`average_seconds` → 移到 `dib/panel.py` |
+| `dib/ui.py` | `from .update import fetch_update, release_entries` | 删 |
+| `dib/ui.py` | `from .panel import … show_update_dialog` | 删该符号 |
+| `dib/ui.py` | `import threading` | 删（只被更新检查线程用） |
+| `dib/panel.py` | `from . import card, diag` | → `from . import config, diag` |
+| `dib/panel.py` | `from .release_notes import note_blocks` | 删（连同唯一的调用者 `show_update_dialog`） |
+| `dib/panel.py` | `from PIL import Image, ImageTk`、`import os`、`import win32gui` | 删（只被成绩卡预览与窗口量算用） |
+| `dib/leaderboard.py` | `from .rank import RankError` / `from . import card` | 整文件删 |
+| `tests/test_errors.py` | `from dib.update import version_tuple` | 改用 `dib.panel.average_seconds` 造异常帧 |
+
+### 4.3 新增的替代品
+
+`dib/settings.py`：
+
+* `JSONSettings` —— 就是原 `RankSettings` 的读写语义（读失败回落 `{}`、写失败静默降级、
+  `.tmp` + `os.replace` 原子写），去掉排名相关的设备凭据语义。`ui.json` 的
+  `bar_x / bar_y / felt` 三个键完全沿用，用户旧配置不会丢；
+* `data_directory()` —— `%APPDATA%\DesktopIconGames`。
+
+### 4.4 删除的 UI 按钮与配置项
+
+**`dib/panel.py`**
+
+| 位置 | 删除内容 |
+| --- | --- |
+| `MainPanel.DEFAULT_LOOK` | `'rank'`、`'update'` 两项 |
+| `MainPanel.__init__` 按钮组 | 整组 `('rank','排名','toggle_rank') + ('leaderboard','排行榜','leaderboard')`；`('update','检查更新','check_updates')` |
+| `ResultDialog` | `'查看排行榜 ›'`、`'开启全球排名'`、`'保存图片'`、`'复制图片'` 四个按钮 + `_fit_screen` / `save` / `copy` / `open_folder` / `_say` / `_layout_status` |
+| `show_update_dialog()` | 整个函数（86 行） |
+
+`ResultDialog` 现在是纯本地结算面板：`总用时 / 平均每球 / 图标数 / 击球次数` + 「再来一局 / 关闭」。
+注意**保留了 `alive()` / `close()` / `update(view)` 三个方法**，因为 `dib/ui.py` 的
+「渲染失败最多重试 2 次」「用户主动关闭后不重开」逻辑依赖它们（有单测守着）。
+
+**`dib/ui.py` 删除的方法**
+
+`make_rank` / `refresh_rank_button` / `offer_rank` / `toggle_rank` /
+`check_updates` / `finish_update_check` / `show_update` /
+`show_leaderboard` / `enable_rank_from_dialog` / `open_credit`（窗口按钮已删，仅保留配置里的
+`DOUYIN_URL` 供启动器页脚使用）。
+
+`__init__` 里同步删掉：`self.rank`、`self.rank_offered`、`self.leaderboard_dialog`、
+`self.update_results`、`root.after(1500, self.check_updates)`、`self.rank.close()`；
+`poll()` 里删掉「首次运行询问是否加入排名」的分支；
+`observe_snapshots()` 不再按序重放整批快照（那是排名需要的有序事件流），只用 `snapshots[-1]`。
+
+**`dib/config.py` 删除的常量**
+
+`DEFAULT_UPDATE_URL`、`UPDATE_URL`、`DEFAULT_RANK_URL`、`RANK_URL`，以及随之失效的
+环境变量 `DIB_UPDATE_URL` / `DIB_RANK_URL`。**全仓库已无 `urllib.request` 调用**
+（`config.DOUYIN_URL` 只是打开浏览器的链接，不是程序发起请求）。
+
+### 4.5 验证结果
+
+```bash
+cd D:\.workbuddy\2026-12-02-10-08-59\desktop-icon-games
+.\.venv\Scripts\python.exe -m unittest discover -s tests -t . -v
+```
+
+```
+Ran 103 tests in 3.586s
+OK
+```
+
+对照：**摘除前**（上游原样 + 换了带 tkinter 的解释器）是 `150 tests / 10 errors / 1 failure`：
+
+* 10 个 error 全部是 `ModuleNotFoundError: No module named 'tkinter'`（见第 6 节）；
+* 1 个 failure 是 `test_toolbar` 的按钮集合断言 —— **这是上游自带的陈旧断言**
+  （`white`（白球外观）按钮加了但测试没同步），我在 `_ref` 原始副本上复现过，
+  与本次摘除无关。本次顺手把它改成断言真实布局（功能行 / 统计行分开）。
+
+---
+
+## 5. 构建方案：用 `build.py` 替代 `build.ps1`
+
+### 5.1 为什么必须换
+
+上游 `build.ps1` 第一行是 `#Requires -Version 7.0`，而本机只有 PowerShell 5.1
+（`pwsh` 不存在），且它用 `uv venv --managed-python --python 3.12` 建环境 —— 这台机器
+没有 uv（现在有，但是被我装来救 tkinter 的），默认 Python 也没有 tkinter。
+**结论：`build.ps1` 在本机是死路，已删除。**
+
+### 5.2 最终命令
+
+```bash
+cd D:\.workbuddy\2026-12-02-10-08-59\desktop-icon-games
+.\.venv\Scripts\python.exe build.py                 # 完整构建（会自动补依赖）
+.\.venv\Scripts\python.exe build.py --skip-deps     # 依赖已就绪
+build.bat                                           # 双击入口，等价于上面并 pause
+```
+
+`build.py` 内部等价于这几步（与上游流程一一对应，产物无差异）：
+
+```bash
+# 1) 环境（缺就建，并强制检查 tkinter，缺则直接给出修复命令而不是产出一个闪退的 exe）
+.venv\Scripts\python.exe -c "import tkinter"
+
+# 2) 依赖
+.venv\Scripts\python.exe -m pip install -r requirements-build.txt
+
+# 3) 版本号唯一来源：dib/__init__.py 的 __version__
+.venv\Scripts\python.exe -c "import dib; print(dib.__version__)"
+
+# 4) 版本资源
+.venv\Scripts\python.exe -X utf8 tools\gen_version_info.py --version 0.1.0 --output build\version_info.txt
+
+# 5) PyInstaller（set DIG_VERSION / DIG_VERSION_INFO_FILE 后）
+.venv\Scripts\python.exe -m PyInstaller --noconfirm --distpath dist --workpath build\pyinstaller DesktopIconGames.spec
+
+# 6) 完整性级别（工作区可能继承 Low 标签，Low 的 exe 无法解包到用户临时目录）
+icacls dist\DesktopIconGames-0.1.0-win-x64.exe /setintegritylevel M
+```
+
+### 5.3 产物与参数（都在 `DesktopIconGames.spec` 里）
+
+| 项目 | 取值 |
+| --- | --- |
+| 产物 | `dist\DesktopIconGames-<version>-win-x64.exe` |
+| 单文件 | `EXE(pyz, a.scripts, a.binaries, a.datas, …)`，**没有 `COLLECT`**，`runtime_tmpdir=None` |
+| 窗口程序 | `console=False`（无控制台窗口） |
+| 图标 | `assets/desktop-icon-billiards.ico`（沿用上游图标；改名见第 8 节） |
+| 版本资源 | `build/version_info.txt`，由 `tools/gen_version_info.py` 从 `__version__` 生成，spec 与源码都不写死版本 |
+| 压缩 | `upx=True` |
+| 排除 | `excludes=['win32ui']`（pywin32 的 MFC 助手，游戏不用） |
+| 隐藏导入 | `dib.watchdog`、`dib.launcher`、`dib.games`、`dib.games.base`、`dib.ui`、`dib.settings`、`comtypes.stream` |
+| 数据 | `assets/*.ico`、`assets/*.png`、`assets/donation.jpg` |
+| 构建元数据 | 环境变量 `DIG_VERSION`（`major.minor.patch`）、`DIG_VERSION_INFO_FILE`（绝对路径）；缺失即拒绝构建 |
+
+> 冻结后 `--game`、`--watchdog` 复用的是同一个 exe（`sys.executable`），所以
+> 「7 款游戏合一个 exe」在进程模型上也成立，不需要额外分发文件。
+
+版本号改一处即可：`dib/__init__.py` 的 `__version__`。`config.VERSION`、EXE 名、
+版本资源、启动器页脚全部跟着变。
+
+### 5.4 本机实测产物
+
+```
+构建完成
+  文件:    dist\DesktopIconGames-0.1.0-win-x64.exe
+  版本:    0.1.0
+  大小:    20.1 MB (21115972 字节)
+  SHA-256: 6DC94787651801177C86A711818026D698AFDE56D944F724A17D6836B35E1615
+```
+
+`build.py` 第 5.5 步的冻结包自检（`exe --selftest`）实测输出：
+
+```
+自检通过：tkinter / Pillow / pywin32 / comtypes / dib.* 全部可导入。
+```
+
+这条自检很关键：它证明 **Tcl/Tk 真的被收进 onefile 了**。否则产物会在双击时闪退，
+而闪退是 windowed 程序最难排查的失败形态。
+
+### 5.5 `--selftest`：给打包产物一个可判定的健康检查
+
+`app.pyw` 新增了第四种角色（不影响产品行为）：
+
+```bash
+DesktopIconGames-0.1.0-win-x64.exe --selftest    # 0 = 通过，1 = 有导入失败
+```
+
+它只导入关键模块、**不创建窗口**，失败明细写到 stderr。用途：
+CI 里判定「这次打包是否可用」；用户拿到 exe 后也能一条命令判断是「包坏了」还是「环境问题」。
+
+### 5.6 关于 `icacls /setintegritylevel M`
+
+上游把它当硬失败。本机实测：沙箱/受策略管辖的工作区会返回 `5（拒绝访问）`，
+但该 exe 本身没有显式 Low 标签（`icacls <exe>` 无 `Mandatory Label\Low` 行），
+继承的是 Medium，因此产物可用。据此 `build.py` 改成**默认降级为警告 + 打印手动命令**，
+并保留 `--strict-integrity` 供 CI 恢复成硬失败。
+
+> 另外：`icacls` 按控制台代码页输出（简体中文是 GBK），用 utf-8 严格解码会抛
+> `UnicodeDecodeError` 把真实原因盖掉 —— `build.py` 里已用 `errors='replace'` 处理。
+
+---
+
+## 6. 环境准备（含本机那个 tkinter 坑）
+
+### 6.1 本机实测结论
+
+```
+python --version        → Python 3.13.14
+python -c "import tkinter"
+    → ModuleNotFoundError: No module named 'tkinter'
+```
+
+不是「没配好」，是**这个解释器根本没编译 Tcl/Tk**：没有 `Lib\tkinter`、
+没有 `DLLs\_tkinter.pyd`、没有 `tcl\` 目录。同目录的 `envs/default` 也一样，
+WindowsApps 的 `python.exe` 只是 Store 占位符。
+
+后果：所有 Tk 测试报 `tkinter` 缺失，且 PyInstaller 会打出一个**双击闪退**的 exe。
+
+### 6.2 修复步骤（已验证可用，不需要管理员权限）
+
+```bash
+# 1) 装 uv（只用来下载自带 Tcl/Tk 的构建版 Python）
+python -m pip install uv
+
+# 2) 拉一份 python-build-standalone（自带 Tcl/Tk 8.6）
+python -m uv python install 3.13
+# → C:\Users\<你>\AppData\Roaming\uv\python\cpython-3.13.18-windows-x86_64-none\python.exe
+
+# 3) 用它的解释器建 venv，并确认 tkinter 在
+"C:/Users/<你>/AppData/Roaming/uv/python/cpython-3.13.18-windows-x86_64-none/python.exe" -m venv .venv
+.venv\Scripts\python.exe -c "import tkinter; print(tkinter.TkVersion)"   # → 8.6
+
+# 4) 装运行 + 构建依赖
+.venv\Scripts\python.exe -m pip install -r requirements-build.txt
+```
+
+实测结果：
+
+```
+Python 3.13.18 (main, Dec  1 2026, 16:01:25) [MSC v.1944 64 bit (AMD64)]
+tkinter OK, TkVersion 8.6, TclVersion 8.6
+PIL 13.0.0 / comtypes 1.4.17 / PyInstaller 6.22.3
+import PIL, win32com, comtypes, pythoncom, win32gui, win32api, win32con  → 全部通过
+```
+
+安装到的 wheel（全部是 cp313 预编译，无需本地编译）：
+
+```
+pillow-13.0.0-cp313-cp313-win_amd64.whl
+pywin32-312-cp313-cp313-win_amd64.whl
+comtypes-1.4.17-py3-none-any.whl
+pyinstaller-6.22.3-py3-none-win_amd64.whl
+(+ altgraph, packaging, pefile, pyinstaller-hooks-contrib, pywin32-ctypes, setuptools)
+```
+
+> **给全队的硬约定**：所有命令都用 `desktop-icon-games\.venv\Scripts\python.exe`，
+> 不要用裸 `python`。裸 `python` 一碰 Tk 就报 tkinter 缺失，会被误判成自己代码写错。
+
+### 6.3 Python 3.13 与上游 3.12 的兼容风险点
+
+| 风险 | 评估 | 处置 |
+| --- | --- | --- |
+| `tkinter` 缺失 | **已发生**（本机默认解释器） | 按 6.2 用 uv 解释器；`build.py` 里加了硬检查 |
+| `pywin32` 手写 vtable 调用（`shell.py` 的 `_invoke`、`overlay.artwork`） | 依赖 `ctypes.WINFUNCTYPE` 与裸指针，3.13 未改动这部分 ABI；pywin32 312 有 cp313 wheel | 已装并用 `tools/verify_desktop.py` 做人工联调（需真实桌面会话） |
+| `comtypes` 动态生成 COM 包装 | 纯 Python，1.4.17 支持 3.13；`hiddenimports` 必须保留 `comtypes.stream` | spec 已显式列出 |
+| `Pillow 13` API | `Image.Resampling`、`convert('RGBa')`、`ImageTk.PhotoImage(master=)` 均仍可用 | 现有 `overlay.py` / `panel.py` 代码未改这些调用 |
+| 3.13 移除 `imp` / `cgi` / `distutils` 等 | 本仓库未使用 | 无 |
+| `pyproject` 的 `requires-python` | 保持 `>=3.11`；`dib.games` 用了 `dataclass(frozen=True)` 与 `X | None` 注解，3.11+ 均可 | 无 |
+| Tcl/Tk 版本 | uv 构建版是 8.6，与 python.org 安装器一致；若改用 python.org 3.13 安装器，**务必勾选 "tcl/tk and IDLE"** | 写进本节 |
+
+---
+
+## 7. 钓鱼玩法接入规格（首款新玩法）
+
+定位：**零图标位移**，只读桌面，作为「最安全的第一款」验证合集骨架。
+
+### 7.1 允许 / 禁止调用的底座接口
+
+| 接口 | 用途 | 允许 |
+| --- | --- | --- |
+| `shell.ShellDesktop()` | 连接桌面 `IFolderView` | ✅ |
+| `ShellDesktop.items()` → `[{'id','x','y'}]` | 拿到图标身份与**当前位置**（决定鱼群/咬钩点） | ✅ 只读 |
+| `ShellDesktop.display_name(id)` | 拿显示名，用扩展名判稀有度 | ✅ |
+| `ShellDesktop.get_geometry()` | 虚拟屏尺寸与显示器数量，用于水面布局 | ✅ |
+| `overlay.desktop_listview()` / `listview_count()` / `item_rects()` | 拿图标的**屏幕矩形**，把浮标锚在真实图标上 | ✅ |
+| `overlay.map_rect()` | 桌面坐标 ↔ 屏幕坐标换算 | ✅ |
+| `overlay.artwork(identity, size)` | 取图标真实缩略图，作为「鱼饵/鱼」贴图 | ✅ |
+| `overlay.LayerSurface` | 复用的分层窗口表面（DIB + `UpdateLayeredWindow`） | ✅ 参照其写法 |
+| **`ShellDesktop.move()`** | 写坐标 | ❌ **禁止** |
+| **`ShellDesktop.set_flags()`** | 改自动排列/网格对齐 | ❌ **禁止** |
+| **`LayoutSession.apply()`** | 施加偏移 | ❌ **禁止** |
+
+> 钓鱼的 `GameSpec.touches_icons=False` 是这条禁令的机器可读声明，
+> `tests/test_games_registry.py::test_read_only_games_are_declared` 守着它。
+
+### 7.2 快照与还原
+
+```python
+session = LayoutSession(ShellDesktop(), runtime_directory() / 'layout.json')
+session.restore()                                # 先清残留
+session.begin(overlay_only=True)                 # 只立标记，不改视图标志、不写坐标
+watchdog = spawn_watchdog(session.snapshot['session_id'])   # 复用 ui.py 的 spawn 写法
+...
+session.restore()                                # 退出前必须成功（overlay_only → 只置 active=False）
+```
+
+崩溃时看门狗同样会跑 `restore()`；因为 `overlay_only=True`，它不会 `move()` 任何图标。
+
+### 7.3 建议的模块划分
+
+```
+dib/games/fishing/
+├── __init__.py      # main()：唯一对外入口，对应 entry='dib.games.fishing:main'
+├── rules.py         # 纯函数：稀有度表、鱼种抽取、计分、结算文案（无 I/O，好测）
+├── pond.py          # 钓场模型：由 items()/item_rects() 生成鱼群与咬钩点（纯数据）
+├── overlay.py       # FishingOverlay：水面、浮标、鱼影的分层窗口（参照 BilliardsOverlay）
+└── runner.py        # FishingRunner：60fps 线程（参照 runner.py，但独立，不改 runner.py）
+```
+
+对应注册表条目（已在 `dib/games/__init__.py` 里，等模块落地即自动点亮）：
+
+```python
+GameSpec(id='fishing', title='钓鱼', subtitle='只读图标，零位移，最安全的解压玩法',
+         accent='#7cc6ff', entry='dib.games.fishing:main', touches_icons=False)
+```
+
+### 7.4 稀有度规则（按显示名扩展名，**大小写不敏感**）
+
+```python
+RARITY = {
+    # 文档类：随处可见，最不值钱
+    '.txt': 0.0, '.md': 0.0, '.rtf': 0.0, '.log': 0.0,
+    # 压缩包 / 可执行：中等
+    '.zip': 0.2, '.rar': 0.2, '.7z': 0.2, '.tar': 0.2, '.gz': 0.2,
+    '.exe': 0.2, '.msi': 0.2,
+    # 快捷方式：最常见也最容易钓到的「塑料垃圾」，按需求给 0.6
+    '.lnk': 0.6,
+}
+DEFAULT_RARITY = 0.3      # 目录、无扩展名、其它后缀
+```
+
+用法建议：`rarity` 当**权重**而不是概率 —— 权重越高越容易被抽中（`.lnk` 满地都是，
+`.zip` 少见，正好对应「钓到稀有鱼要等」）。具体手感由玩法设计定，`rules.py` 里集中配置，
+不要散落在 UI 代码里。
+
+### 7.5 交互与退出
+
+* Esc / 关窗 / `Ctrl+Alt+X` → `session.restore()` 成功后 `root.destroy()`，进程退出；
+* 启动器侧无感：子进程退出即 `deiconify()`，不需要钓鱼回调任何东西；
+* 若某次钓鱼「钓到」了某个图标，**只是画面表现**，绝不动真实位置。
+
+---
+
+## 8. 其他已落地的改动（顺手做掉，避免后续踩）
+
+| 项 | 内容 |
+| --- | --- |
+| 产品身份 | `PRODUCT_NAME='桌面图标游戏厅'`、`INTERNAL_NAME='DesktopIconGames'`、`WINDOW_TITLE` |
+| 版本号 | `dib/__init__.py` → `0.1.0`（新产品的版本线；上游 0.2.4 记在 `config.UPSTREAM_VERSION` 与 README） |
+| 运行时目录 | `%TEMP%\DesktopIconGames\`（`paths.RUNTIME_DIRECTORY_NAME`） |
+| 设置目录 | `%APPDATA%\DesktopIconGames\`（`settings.DATA_DIRECTORY_NAME`） |
+| 互斥体 | `Local\DesktopIconGames`（玩法）；`Local\DesktopIconGamesLauncher`（启动器，与玩法互不抢占） |
+| 共享守卫 | `Local\MusicRhythmNativeV2` **名字刻意不改** —— 与「桌面蹦迪」互斥，改了两者会同时接管图标层 |
+| 上游署名 | `LICENSE` 原样；`config.AUTHOR/CREDIT/UPSTREAM_URL/REPOSITORY_URL` 保留；桌面水印照旧；启动器页脚显示「上游 GitHub@liuxiaogang-com（MIT）」 |
+| 图标 | 仍用 `assets/desktop-icon-billiards.ico`（中性，不含台球元素风险可控）；**品牌图标由设计侧另出**，替换后跑 `python tools/make_icon.py` |
+
+---
+
+## 9. 已验证 / 未验证
+
+### 已验证（本机实测）
+
+- [x] fork 落地：`desktop-icon-games` 69 个文件入库，`git log` 有初始 commit（`1e98b6b`）
+- [x] venv 建立，`PIL 13.0.0 / pywin32 312 / comtypes 1.4.17 / PyInstaller 6.22.3` 全部导入成功
+- [x] `tkinter 8.6` 可用（uv 的 3.13.18）
+- [x] 排名/排行榜/更新/成绩卡/**release_notes** 摘除完毕，全仓库无 `urllib.request` 调用
+- [x] `python -m unittest discover -s tests -t . -v` → **103 tests OK**
+- [x] 启动器冒烟：窗口 1060x420、7 张卡片标题全部渲染、仅 `billiards` 可点、
+      子进程命令行为 `[…python.exe, …app.pyw, --game, billiards]`
+- [x] **`build.py` 全流程实跑成功**：产出 `dist\DesktopIconGames-0.1.0-win-x64.exe`，
+      20.1 MB，`exe --selftest` 在冻结包内通过（tkinter 确实被打进去了）
+- [x] `app.pyw --selftest` 源码侧通过（exit 0）
+
+### 未验证（需要真人 + 真实桌面会话，请勿假定成立）
+
+1. **exe 双击后的真实运行**：打包、启动器渲染、进入台球、Esc 退出、图标还原 ——
+   必须在有 Explorer 桌面的交互式会话里人工确认（沙箱里跑不了真实桌面合成的验证）。
+2. **`dib/shell.py` 的 COM 路径在 3.13 + pywin32 312 下**：`ShellDesktop()` 需要
+   `Shell.Application` 的 `FindWindowSW` 与 `IFolderView2` 裸 vtable 调用，
+   只能在真实桌面验证。人工脚本：`python tools/verify_desktop.py`。
+3. **多显示器 / 高 DPI**（125% / 150% / 双屏负坐标）：`LayerSurface` 与
+   `session.apply()` 的位移边界（`-4 ≤ dx ≤ 4`、`-4 ≤ dy ≤ 18`）需要实机复核。
+4. **看门狗在任务管理器强杀下的还原**：需要人工 `taskkill /F` 验证一次。
+5. **第三方桌面替代软件**（如 StartAllBack 之类）下的图标读取 —— 上游本就明确不支持。
+6. **钓鱼玩法的实际实现**（本批只交付规格，代码归编程专家寇豆码）。
+
+---
+
+## 10. 风险、权衡与回滚
+
+| 风险 | 影响 | 缓解 / 回滚 |
+| --- | --- | --- |
+| 子进程多一层，启动慢几十毫秒 | 无感 | 可接受；换来崩溃隔离与台球零改动 |
+| 冻结后子进程仍复用同一 exe | 无 | `sys.executable` 即自身，`--game` / `--watchdog` 同一套机制 |
+| `ResultDialog` 重写后与旧测试断言不一致 | 已处理 | `test_round_snapshot` 已同步；`alive/close/update` 签名未变 |
+| 产品改名导致用户旧设置目录失效 | 仅丢「工具条位置」 | `ui.json` 键名未变；如需迁移可在 `settings` 加一次读取旧目录的回退 |
+| 台球行为被误改 | 高 | 本批**未改** `table.py` / `runner.py` / `overlay.py` 的任何逻辑；只改了 `ui.py` 的排名与更新相关分支 |
+| 需要回到上游原样 | — | `git log` 第 1 个 commit 就是未修改的上游快照：`git checkout 1e98b6b -- .` 即可对照；完整原始副本还在 `_ref/desktop-icon-billiards` |
+
+**分支策略建议**：`main` 只放已验证可运行的提交；玩法开发在 `feat/<game-id>` 分支，
+合入前必须过 `unittest discover` + 一次人工桌面联调。
+
+---
+
+## 11. 后续待办（按优先级）
+
+1. **钓鱼玩法实现**（编程专家）—— 按第 7 节规格，落地即自动点亮卡片；
+2. **真机联调**：exe 双击 → 启动器 → 台球 → Esc → 断言图标还原（含 `taskkill /F` 场景）；
+3. **品牌图标**：出 7 款玩法图标 + 合集主图标，替换 `assets/` 并重跑 `tools/make_icon.py`；
+4. **README 重写**：面向玩家的安装/玩法说明，同时保留上游署名段；
+5. **台球 `runner.py` 解耦**（可选，非本批）：把 `self.overlay.table` 硬编码抽成接口，
+   让 `runner` 可被多玩法复用；当前保持原样是**故意**的，避免弄坏已能跑的台球。
