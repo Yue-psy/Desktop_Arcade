@@ -255,7 +255,9 @@ class FishingApp:
 
     def fail(self, error):
         """出错了：先还原（overlay_only → 只置 active=False），再给中文提示。"""
-        diag.log(f'fishing failed: {type(error).__name__}: {error}')
+        # 完整栈同时进 diag：冻结包里「ModuleNotFoundError」这类问题，
+        # 只有栈能指出是谁在导入，光有一句异常消息查不出来。
+        diag.log(f'fishing failed: {type(error).__name__}: {error}', traceback.format_exc())
         try:
             self.restore()
         except Exception as exc:  # noqa: BLE001
@@ -301,7 +303,8 @@ def _report(message, parent=None):
     那会替换 ``tk._default_root``，之后任何 ``tk.StringVar()`` 都会抛
     （架构文档 7.6 的 P3）。
     """
-    _write_log('fishing-error.log', message)
+    # 写另一个文件名：``fishing-error.log`` 里要留完整栈，不能被这句提示覆盖。
+    _write_log('fishing-dialog.log', message)
     try:
         if parent is not None and parent.winfo_exists():
             messagebox.showerror(config.PRODUCT_NAME, message, parent=parent)
