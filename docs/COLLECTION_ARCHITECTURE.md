@@ -416,6 +416,28 @@ icacls dist\DeskArcade-0.1.0-win-x64.exe /setintegritylevel M
 这条自检很关键：它证明 **Tcl/Tk 真的被收进 onefile 了**。否则产物会在双击时闪退，
 而闪退是 windowed 程序最难排查的失败形态。
 
+### 5.4.1 发布前验收清单（少一条都不算「包好了」）
+
+这张表是**唯一**判定「这个包能不能交付」的清单。前四轮事故全部出在「做了前三条就宣布完成」：
+
+| # | 检查 | 命令 / 方法 | 不通过的表现 |
+| --- | --- | --- | --- |
+| 1 | **产物文件名含版本段** | 看 `dist\` 下文件名是不是 `DeskArcade-<version>-win-x64.exe` | `config.EXE_PATTERN` 的版本段是**可选**的，丢了不报错、不抛异常，只会安静地变成 `DeskArcade.exe`（历史事故 `1535e45`）。`build.py` 已加硬校验，但人工仍要扫一眼 |
+| 2 | 冻结包完整性 | `exe --selftest` → 0，**54 模块** | 少了某个包（tkinter / comtypes / 玩法） |
+| 3 | **能不能玩** | `exe --smoketest` → 0；本会话无桌面时必须明确记下「跳过」，**不许当通过** | `excludes` 误伤运行时动态导入（`email` 事故） |
+| 4 | **台球真玩一次** | `--game billiards`：球台起、能击球、退出码 0、journal `active=False` | 存量功能崩，比新玩法崩严重得多 |
+| 5 | 钓鱼真玩一次 | `--game fishing`：水带出现、抛竿、退出码 0、journal `active=False` | 新玩法崩 |
+| 6 | 图标真在包里 | `ExtractIconExW` 取出与 `make_icon.render(32)` 逐像素比对 | 换图标没生效 |
+| 7 | 版本资源四字段 | `GetFileVersionInfo`：产品名 / 内部名 / 原始文件名 / 版本 | 文件名与原始文件名打架 |
+| 8 | 完整性标签 | `icacls <exe>` 无 `Mandatory Label\Low` 行，或明确记录降级原因 | 双击毫无反应 |
+| 9 | 产物对应哪个提交 | `git status` 干净 + 记下 HEAD；确认构建期间没有别人同时打包 | 产物与 HEAD 不匹配（上一轮的同类问题） |
+| 10 | 测试 | `unittest discover` = **189 条**；若 `test_toolbar` 那一条失败，必须附上 `RegisterHotKey` 返回 1409 的独立证据（见 10.1），**不能默认「是偶发」** | 代码回归被环境噪音掩盖 |
+
+> 这张表里 3、4、5 三条是「真跑」，不是「真 import」。第 3 条已经自动化进 `build.py`；
+> 4、5 两条暂时只能人工 —— 把它们写进清单而不是写进脚本，是因为真跑玩法要抢占鼠标与
+> 前台焦点，自动化那套合成输入的可靠性本身就不足以当闸门（本轮台球第一次就 Esc 没落地）。
+
+
 ### 5.5 `--selftest`：给打包产物一个可判定的健康检查
 
 `app.pyw` 新增了第四种角色（不影响产品行为）：
@@ -430,6 +452,8 @@ CI 里判定「这次打包是否可用」；用户拿到 exe 后也能一条命
 **但它只证明「能 import」，不证明「能玩」** —— 这一条是用两个坏包换来的，见下。
 
 ### 5.5.1 `--smoketest`：证明「这包能玩」的强制闸门
+
+`app.pyw` 的第四种角色是 `--selftest`，**第五种**就是它（两者都不影响产品行为）：
 
 ```bash
 DeskArcade-0.1.0-win-x64.exe --smoketest [报告.json]
@@ -490,7 +514,7 @@ vtable 调用）。`build.py` 打包完**自动**用子进程跑它，判定挂�
 1. 删掉 `rank.py`(473) + `card.py`(281) + `leaderboard.py`(205) + `update.py`(115) +
    `release_notes.py`(36) 后，它们的依赖（`urllib`、`hmac`、`hashlib` 之外的网络/签名栈、
    Pillow 的字体/渐变渲染路径）不再被分析进包；
-2. 新增的 excludes 排掉了 40 余个从未触达的 stdlib 大件；
+2. 新增的 excludes 排掉了 39 个从未触达的 stdlib 大件；
 3. 不再打包上游那两张 361 KB / 195 KB 的位图。
 
 **Tcl/Tk 的真实成本（直接量解释器文件得到，不是估的）**：
@@ -509,7 +533,7 @@ onefile 会做 zlib 压缩（`upx=True`，但 UPX 对 DLL 的收益有限），
 
 参考：`python313.dll` 单独就 5.87 MiB，stdlib（`Lib/`）未压缩 28.75 MiB（被 `base_library.zip` + `PYZ` 压到约 4 MiB）。所以 19 MiB 对「Python + Tk + Pillow + pywin32 + comtypes」这个组合已经接近下限。
 
-**当前 excludes 全部清单**（`DeskArcade.spec`）：
+**当前 excludes 全部清单**（`DeskArcade.spec`，40 条 / 去重后 39 个模块名）：
 
 ```python
 excludes=[
@@ -518,7 +542,8 @@ excludes=[
     'distutils', 'setuptools', 'pkg_resources', 'pip', 'wheel',     # 构建工具链
     'ensurepip', 'venv', 'PyInstaller',
     'sqlite3', 'asyncio', 'concurrent', 'multiprocessing',          # 本产品不起线程池、不用数据库
-    'email', 'http', 'html', 'xml', 'xmlrpc',                       # 零网络
+    # 'email' 不在这里 —— 它是硬依赖，不是可选大件。删掉它救回来两个坏包，见 10.1.1。
+    'http', 'html', 'xml', 'xmlrpc',                                # 零网络
     'imaplib', 'poplib', 'smtplib', 'ftplib', 'telnetlib',
     'nntplib', 'socketserver',                                      # 零网络
     'curses', 'lib2to3', 'idlelib', 'turtle', 'turtledemo', 'tkinter.test',
@@ -526,11 +551,29 @@ excludes=[
 ]
 ```
 
-**瘦身必须可验证，否则就是埋雷**：`app.pyw --selftest` 的清单已从 14 个模块扩到 **53 个**，
-覆盖运行时真正调用的路径（`tkinter.ttk` / `tkinter.filedialog`、`PIL.ImageDraw/ImageFont/ImageTk`、
-`win32com.shell`、`win32process`、`webbrowser`、`dib.overlay` / `dib.ui` / `dib.watchdog` …）。
-任何一条 excludes 误伤（例如排掉 `email` 让某个 import 链断掉），
-`build.py` 的第 5 步会直接失败并打印缺哪个模块。
+**瘦身必须可验证，否则就是埋雷 —— 而「可验证」的定义，这一轮被证伪过一次**：
+
+- `app.pyw --selftest` 的清单已从 14 个模块扩到 **54 个**，覆盖运行时真正调用的路径
+  （`tkinter.ttk` / `tkinter.filedialog`、`PIL.ImageDraw/ImageFont/ImageTk`、
+  `win32com.shell`、`win32process`、`webbrowser`、`dib.overlay` / `dib.ui` /
+  `dib.watchdog`、`dib.games.fishing` …）。它能证明**这些模块没漏打**。
+- **但它证明不了 excludes 没误伤。** 这是本轮最贵的一课：`--selftest` 只做
+  `__import__`，只能看见**静态 import 图**；而 comtypes 对 `Shell.Application`
+  的包装是**运行时现场生成**的（`_generate._create_module` → `importlib` →
+  `importlib.metadata` → `import email`），静态图里根本没有这条边。
+  所以「54 模块全绿」的时候，冻结包一进玩法就 `ModuleNotFoundError`。
+- 因此 excludes 只能靠**真跑一遍**验证：`--smoketest` 真建 `ShellDesktop()`，
+  `build.py` 末尾强制它，不通过就不许宣告构建成功（见 5.5.1）。
+- **凡是涉及 COM、`importlib.metadata`、`pkgutil` 反射的模块，一律不能排。**
+  这条比多列几个 excludes 重要得多 —— 排掉它们省不到 1 MB，代价是程序能不能启动。
+
+**自我检讨（写在文档里，免得下一轮又用同样的推理再犯一次）**：`excludes` 瘦身和
+「53 模块自检」是这一批改动里我提的，方向没错（实测省了 1.04 MiB，且删功能带来的
+连带收益是真的）。但它防不住**真正危险的那一类**：静态 import 能覆盖的它都能查，
+运行时动态生成的它一点都看不见。把「`--selftest` 全绿」当成发布条件，等于把
+「能不能启动」当成「能不能玩」。连出两个坏包，根因不在谁手快，而在**流程里缺一道
+「打完必须真跑一次」的关卡** —— 补的是那道关卡（`--smoketest`），不是再多列几条 excludes。
+
 
 > 想再往下压的候选（本批未做，收益 < 1 MB，风险不低）：过滤 `tk8.6/demos`、
 > PIL 未使用的编解码插件、`comtypes.gen`。不值得为几百 KB 增加打包脆弱性。
@@ -808,15 +851,18 @@ DEFAULT_RARITY = 0.3      # 目录、无扩展名、其它后缀
 - [x] venv 建立，`PIL 13.0.0 / pywin32 312 / comtypes 1.4.17 / PyInstaller 6.22.3` 全部导入成功
 - [x] `tkinter 8.6` 可用（uv 的 3.13.18）
 - [x] 排名/排行榜/更新/成绩卡/**release_notes** 摘除完毕，全仓库无 `urllib.request` 调用
-- [x] `python -m unittest discover -s tests -t . -v` → **161 tests OK**
-      （底座 103 + 图标 7 + 钓鱼 51）
+- [x] `python -m unittest discover -s tests -t .` → **189 条**
+      （底座 103 + 图标 7 + 钓鱼 51 + 冒烟闸门 28）。
+      其中 `test_toolbar` 的 1 条在本机**稳定失败**：独立用 `ctypes` 调
+      `RegisterHotKey(Ctrl+Alt+X)` 同样得到 `0 / GetLastError=1409`，
+      证明是 `Ctrl+Alt+X` 已被本机别的程序永久占用，与本项目代码无关（见 10.1）
 - [x] 启动器冒烟：窗口 1060x420、7 张卡片标题全部渲染、仅 `billiards` 可点、
       子进程命令行为 `[…python.exe, …app.pyw, --game, billiards]`
 - [x] **`build.py` 全流程实跑成功**：产出 `dist\DeskArcade-0.1.0-win-x64.exe`，
       19.10 MiB（20,026,395 B，加瘦身 excludes 后；瘦身前 20.14 MiB），
-      `exe --selftest` 在冻结包内通过（53 个模块，tkinter 确实被打进去了）
+      `exe --selftest` 在冻结包内通过（当时 53 个模块；加钓鱼后为 54，tkinter 确实被打进去了）
 - [x] 瘦身收益实测 −1.04 MiB（−4.9%），且自检仍全绿；体积与 Tcl/Tk 成本核算见 5.7
-- [x] `app.pyw --selftest` 源码侧通过（exit 0，53 模块）
+- [x] `app.pyw --selftest` 源码侧通过（exit 0，当时 53 模块 / 现 54）
 - [x] 环境确切版本落盘：`docs/ENVIRONMENT.md`（`pip freeze` 原文 + 4 条校验命令）
 - [x] **v0.1.0 正式版打包并从干净工作区复验**（`dist\DeskArcade-0.1.0-win-x64.exe`，
       18.77 MiB，提交 `8239647`）：`exe --selftest` **54 模块全通过**；
@@ -826,6 +872,16 @@ DEFAULT_RARITY = 0.3      # 目录、无扩展名、其它后缀
       journal `active=False`、图标位移与丢失均为 0；从 exe 里用 `ExtractIconExW`
       取出的 32×32 图标与 `make_icon.render(32)` **逐像素一致（0/1024）**；
       版本资源四字段正确。详见 5.4
+- [x] **复审独立复跑（`tech-engineer-2`，全程不重新打包）**：产物
+      19,685,710 B / `4F6E0887…` 三处一致（实测、5.4、构建者报数）；
+      `--smoketest` 独立复跑 exit 0（`items=48 flags=0x40200224`）；
+      **`--game billiards` 亲自起了一次**：journal `active=True`
+      （`overlay_only=true`、48 项、`owner_pid` 为本进程）→ `WM_CLOSE` → 退出码 **0**
+      → journal `active=False`（带 `restored_at`）；跑前跑后 48 个图标**逐个坐标相同、
+      位移 0、丢失 0**；运行中 `get_flags()=0x40200224`，自动排列/网格对齐位一次都没被动过。
+      边界：这一轮没有用合成鼠标**击球**（台球要求光标下最上层是 Progman/WorkerW，
+      瞄准偏差会真的拖到桌面图标，风险不对称），「击球生效」这一条依据的是构建者那次
+      `round observed: serial=1` 的日志与工具条读数，见 5.4 与下方「未验证」第 7 条
 - [x] 钓鱼接入后 `--selftest` 从 53 扩到 **54** 模块（补 `dib.games.fishing`；
       玩法入口是惰性导入，不显式导入的话「冻结包里少打了个玩法」要到点卡片才炸）
 - [x] **发现并修掉「自检假绿灯」**：`--selftest` 只 import，看不见 comtypes 运行时
@@ -850,6 +906,12 @@ DEFAULT_RARITY = 0.3      # 目录、无扩展名、其它后缀
 5. **第三方桌面替代软件**（如 StartAllBack 之类）下的图标读取 —— 上游本就明确不支持。
 6. **游戏内「怎么玩」面板的人工可读性**：截图核对过无截断、无方块，但字号/对比度
    在不同 DPI 下的实际观感要真人看。
+7. **台球「击球生效」这一步没有第二个人独立复现过**：球台能起、能退出、journal 归零、
+   图标零位移这四条已由复审独立跑出来（见上）；但「按住 → 松手 → 入袋计数从 0 变 1」
+   目前只有构建者的一次记录（`round observed: serial=1` + 工具条「用时 00:03 / 入袋 1/45」）。
+   复审**刻意没有**用合成鼠标复打：台球要求光标下最上层窗口是 Progman/WorkerW，
+   瞄偏一点就会真的拖动桌面图标 —— 用一个可能破坏被测不变量的手段去验证那个不变量，
+   风险不对称。建议真人上手打一杆确认。
 
 
 ---
@@ -879,7 +941,7 @@ DEFAULT_RARITY = 0.3      # 目录、无扩展名、其它后缀
 | 启动清旧账失败会让退出也失败（`PendingRecovery` → 连 Esc 都退不出去，只能杀进程） | 钓鱼侧已做最小修复：引入 `owned` 语义，只有本次会话真正 `begin()` 成功过才拒绝退出 | **上游继承，台球存在**（`dib/ui.py` 与钓鱼的启动段逐字相同）。台球是能跑的存量代码，为一个低概率场景改它的退出路径，风险大于收益 | **待底座重构统一修**：抽 `dib/session.py::open_session()` 时把 `owned` 语义提上去，一处修好所有玩法 |
 | `spawn_watchdog()` 抛异常时 overlay 的分层子窗口不会被 close | 未修，仅记录 | 进程随即退出，内核回收窗口，无实害 | 随 `open_session` 重构一起处理 |
 | 16×16 下「中间那枚方块是歪的」看不出来 | 有意识的设计取舍，16px 保证「三块等大等距居中」，倾斜从 24px 起 | 受像素预算的数学限制，不是参数问题（推导见 5.8） | 需产品决策：接受现状，或小尺寸改「错位 1px」方案 |
-| `test_toolbar` 偶发失败 `23090 not found in set()` | 非代码缺陷：`RegisterHotKey(Ctrl+Alt+X)` 返回 1409（已被别的进程占用）。实测直接用 `ctypes` 调 `RegisterHotKey` 同样 1409，与本项目代码无关 | 上游设计如此（测试断言全局热键注册成功），而热键是**全机器唯一资源**，测试天然受环境干扰 | 已写进 `docs/ENVIRONMENT.md` 已知坑；跑全量测试前先关掉占用 Ctrl+Alt+X 的程序 |
+| `test_toolbar` 失败 `23090 not found in set()` | 非代码缺陷：`Ctrl+Alt+X` 被**本机其它程序**占用。2026-12-02 复测：独立用 `ctypes` 调 `RegisterHotKey(Ctrl+Alt+X)` 返回 `0`、`GetLastError=1409`（已被注册），且当时**已确认没有残留的 `DeskArcade` / `python` 进程** —— 占用方不是本项目。同一时刻单独跑该测试 3/3 失败、之前曾 8/8 通过，属纯环境态 | 上游设计如此（测试断言全局热键注册成功），而热键是**全机器唯一资源**，测试天然受环境干扰 | 跑全量测试前先关掉占用 `Ctrl+Alt+X` 的程序；**不要**把这条当「偶发」放过，必须附上 1409 的独立证据 |
 
 #### 10.1.1 `email` 事故的完整因果链（少一环都会再踩）
 

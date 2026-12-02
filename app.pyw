@@ -1,14 +1,16 @@
 """桌面游乐场入口。
 
-一个可执行文件承担四种角色：
+一个可执行文件承担五种角色：
 
 * **默认**：启动器（游戏厅卡片墙）；
 * ``--game <id>``：由启动器拉起的**玩法子进程**，只运行一款玩法；
 * ``--watchdog <journal> <session> <pid>``：由玩法进程拉起的独立守护进程，
   GUI 异常退出时还原桌面图标布局；
-* ``--smoketest [报告路径]``：给 ``build.py`` 用的冒烟探针，真跑一次桌面 COM 调用。
+* ``--selftest``：只 ``__import__`` 关键模块，判断「包打全了没有」；
+* ``--smoketest [报告路径]``：给 ``build.py`` 用的冒烟探针，真跑一次桌面 COM 调用，
+  判断「这包能不能玩」。
 
-watchdog / selftest / smoketest 三个分支都在 import Tk 之前就分发掉，
+selftest / smoketest / watchdog 三个分支都在 import Tk 之前就分发掉，
 保证辅助进程永远不创建窗口。
 玩法走子进程而不是同进程多 Tk root，是为了让「谁 begin 谁 restore」的
 桌面快照责任边界与进程边界重合：启动器进程绝不可能写桌面图标坐标。
