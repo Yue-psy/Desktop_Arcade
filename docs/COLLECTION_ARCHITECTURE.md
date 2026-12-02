@@ -382,17 +382,20 @@ icacls dist\DeskArcade-0.1.0-win-x64.exe /setintegritylevel M
 构建完成
   文件:    dist\DeskArcade-0.1.0-win-x64.exe
   版本:    0.1.0
-  大小:    18.6 MB (19504121 字节)
-  SHA-256: 203E403569B1C10AB809F69BB4678969948AFA5BB69772BB536299584AE832E1
+  大小:    18.6 MB (19503979 字节)
+  SHA-256: EB3CE4297C192CC37B9B09E11D88D4279523D05E885B815DF163F22ECBEFCDD7
 ```
 
-该产物由**干净工作区**构建（提交 `0f38ab6`），并已完成三项验证：
+该产物由**干净工作区**构建，对应提交 **`57cbe7b`**（构建前后对
+`dib/games/fishing/__init__.py` 取 `git hash-object`，与 `git rev-parse 57cbe7b:<该文件>`
+逐字一致，即产物确实由该提交的源码产生）。已完成四项验证：
 
 | 验证 | 方法 | 结果 |
 | --- | --- | --- |
 | 冻结包完整性 | `exe --selftest` | **54 模块全通过**（含 `dib.games.fishing`） |
 | 图标是不是我们的 | 用 `ExtractIconExW` 取出 32×32 图标，与 `make_icon.render(32)` 逐像素比对 | **0 / 1024 像素不同**，恰好 3 色 |
 | 版本资源 | `GetFileVersionInfo` | `桌面游乐场` / `DeskArcade` / `DeskArcade-0.1.0-win-x64.exe` / 0.1.0 |
+| 测试 | `unittest discover` | **161 tests OK**（底座 103 + 图标 7 + 钓鱼 51） |
 
 > **注意：这个 SHA-256 标识的是「这一个文件」，不是可复现构建。**
 > 同一份源码连续构建两次，体积会差几百字节（PyInstaller one-file 的归档头含构建时间），
