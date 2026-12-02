@@ -10,6 +10,7 @@ import pathlib
 import random
 import tempfile
 import unittest
+import warnings
 
 from dib.games.fishing import layout, rules, stage
 from dib.shell import ARRANGE_MASK, ArrangeLocked, LayoutSession, PendingRecovery
@@ -572,12 +573,15 @@ class FakeDesktop:
 
     ``arrange_locked=True`` 用来模拟被第三方桌面工具锁住视图标志的机器：
     ``set_flags()`` 收不到效果，``get_flags()`` 永远返回 ARRANGE 位。
+    ``flags_error=True`` 模拟「写标志直接报错」（组策略/安全软件拦 COM 调用）：
+    ``set_flags()`` 抛 ``OSError``，并且**一个位都不改**。
     """
 
     def __init__(self, count=45, flags=0x00200000, geometry=(0, 0, 1920, 1080, 1),
-                 arrange_locked=False):
+                 arrange_locked=False, flags_error=False):
         self.flags = flags
         self.arrange_locked = arrange_locked
+        self.flags_error = flags_error
         self.geometry = tuple(geometry)
         self.order = [f'C:/演示/图标{index:02d}.txt' for index in range(count)]
         # 模仿真实桌面：10 列网格，左上角起，行距 96。
@@ -593,6 +597,8 @@ class FakeDesktop:
         return self.flags | (ARRANGE_MASK if self.arrange_locked else 0)
 
     def set_flags(self, mask, value):
+        if self.flags_error:
+            raise OSError('IFolderView2::SetCurrentFolderFlags 被拒绝')
         if self.arrange_locked:
             return                      # 锁住了：写不进去
         self.flags = (self.flags & ~mask) | (value & mask)
@@ -763,9 +769,85 @@ class ArrangeLockedTests(unittest.TestCase):
         self.assertEqual(session.restore(), {'success': True, 'restored': 0, 'missing': 0})
 
 
+class FlagsRestoreTests(unittest.TestCase):
+    """**视图标志必须原样还原** —— 这是「先乐观关排列」这个决定的全部前提。
+
+    改动之后，每个用户的「对齐到网格」都会在游戏期间被关一次。它可接受的唯一
+    理由是「正常退出、进程被杀（看门狗）、标志写失败这三种情况下都能原样写回」。
+    人工实测能证明「现在是对的」，证明不了「以后不会坏」，所以这里用假桌面钉死。
+    """
+
+    # 本机真实值：0x20=FWF_DESKTOP、0x2000/0x400000/0x40000000 是 Explorer 自己的位，
+    # 0x4=SNAPTOGRID（Windows 默认开着），0x1=AUTOARRANGE（默认关着）。
+    REAL_FLAGS = 0x40200224
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.journal = pathlib.Path(directory.name) / 'layout.json'
+
+    def test_restore_writes_the_exact_original_flags_back(self):
+        desktop = FakeDesktop(6, flags=self.REAL_FLAGS)
+        session = LayoutSession(desktop, self.journal)
+        session.begin(overlay_only=False)
+        self.assertEqual(desktop.get_flags(), self.REAL_FLAGS & ~ARRANGE_MASK,
+                         '玩的时候排列位应该是关的')
+
+        session.restore()
+
+        self.assertEqual(desktop.get_flags(), self.REAL_FLAGS,
+                         '关掉的位必须一位不差地写回去')
+        journal = json.loads(self.journal.read_text(encoding='utf-8'))
+        self.assertEqual(journal['flags'], self.REAL_FLAGS)
+        self.assertFalse(journal['active'])
+
+    def test_the_watchdog_restores_flags_too(self):
+        """``taskkill /F`` 场景：进程内的 restore 没机会跑，只剩看门狗读 journal 还原。
+
+        看门狗做的就是「新建一个 LayoutSession，对着同一份 journal 调 restore()」，
+        所以这里用假桌面如实模拟，不需要真去杀进程。
+        """
+        desktop = FakeDesktop(6, flags=self.REAL_FLAGS)
+        before = desktop.items()
+        parent = LayoutSession(desktop, self.journal)
+        parent.begin(overlay_only=False)
+        parent.place({item['id']: (item['x'], item['y'] + 600) for item in before})
+        self.assertEqual(desktop.get_flags(), self.REAL_FLAGS & ~ARRANGE_MASK)
+        self.assertNotEqual(desktop.items(), before, '前置条件：真搬过')
+
+        # 父进程「被杀」：不调 parent.restore()，直接由新实例按 journal 还原。
+        watchdog = LayoutSession(desktop, self.journal)
+        result = watchdog.restore()
+
+        self.assertEqual(result, {'success': True, 'restored': 6, 'missing': 0})
+        self.assertEqual(desktop.items(), before, '坐标与顺序都要逐项还原')
+        self.assertEqual(desktop.get_flags(), self.REAL_FLAGS, '看门狗也必须写回视图标志')
+        self.assertFalse(json.loads(self.journal.read_text(encoding='utf-8'))['active'])
+
+    def test_a_flags_write_failure_rolls_back_completely(self):
+        """``set_flags`` 直接报错时：抛错、标志一位不动、不写坐标、journal 不留 active。"""
+        desktop = FakeDesktop(6, flags=self.REAL_FLAGS, flags_error=True)
+        session = LayoutSession(desktop, self.journal)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            with self.assertRaises(OSError):
+                session.begin(overlay_only=False)
+
+        self.assertEqual(desktop.get_flags(), self.REAL_FLAGS, '不能留下半开的标志')
+        self.assertEqual(desktop.calls, [], '失败前一个坐标都不许写')
+        self.assertFalse(json.loads(self.journal.read_text(encoding='utf-8'))['active'])
+        self.assertFalse(session.wrote)
+        # 收尾时写回标志也会失败，但必须留一条可诊断的警告，不能静默吞掉。
+        self.assertTrue(any('视图标志' in str(item.message) for item in caught))
+
+
 WRITER_FILE = '__init__.py'
 # 绕过 journal 直接写桌面的入口。名字写在这里就等于宣告：写坏了没人还原得回来。
-JOURNAL_BREAKERS = frozenset({'move', 'set_flags', 'SelectAndPositionItems'})
+# ``_invoke`` 是 ``ShellDesktop`` 的裸 vtable 逃生门（``SelectAndPositionItems`` 就是
+# 从 16 号槽打进去的），绕过它等于自己发明一套写坐标的路径，必须和 ``move`` 同罪。
+# 现在整包没有任何地方调它，所以进黑名单是零成本的。
+JOURNAL_BREAKERS = frozenset({'move', 'set_flags', 'SelectAndPositionItems', '_invoke'})
 # 唯一合法的写坐标通道，且只许出现在主线程那个落盘文件里。
 WRITE_METHODS = frozenset({'place', 'apply'})
 
@@ -846,6 +928,7 @@ class WriteChannelRedLineTests(unittest.TestCase):
         must_fail = {
             'shell.move 直连': ('desktop.move(positions)', 'stage.py'),
             'backend.move 绕过 journal': ('self.session.backend.move(positions)', 'overlay.py'),
+            '裸 vtable 逃生门': ('self.desktop._invoke(self.ct_view, 16, [], 1)', 'overlay.py'),
             'set_flags 改排列': ('self.desktop.set_flags(0x5, 0)', 'runner.py'),
             '绘制层自己写坐标': ('self.session.place(positions)', 'overlay.py'),
             'runner 自己写坐标': ('session.place(positions)', 'runner.py'),

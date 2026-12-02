@@ -29,7 +29,7 @@ GAMES = validate((
     GameSpec(
         id='fishing',
         title='钓鱼',
-        subtitle='图标沉进水里当鱼，钓上来再放回原位',
+        subtitle='图标下水 · 退出还原',
         accent='#7cc6ff',
         entry='dib.games.fishing:main',
         # 局中会搬走图标，但退出（含强杀时由看门狗兜底）后逐字还原 ——

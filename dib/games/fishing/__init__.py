@@ -341,18 +341,23 @@ class FishingApp:
                 if reason == 'arrange':
                     # 别只写「自动排列」：Windows 默认开的是「将图标与网格对齐」（0x4），
                     # 「自动排列图标」（0x1）默认是关的。写全两个，玩家才知道去关哪一个。
-                    self.hint.set('桌面锁着「自动排列 / 对齐到网格」，本次不动你的图标 · 点「？」看怎么玩')
+                    hint = '桌面锁着「自动排列 / 对齐到网格」，本次不动你的图标'
                 else:
-                    self.hint.set('桌面可用空间太小，这次不动你的图标 · 点「？」看怎么玩')
+                    hint = '桌面可用空间太小，这次不动你的图标'
                 diag.log(f'fishing degraded to shadow mode: reason={reason or "-"}')
-            elif not self.tab.registered:
-                # Tab 被别的程序占用时必须**让玩家看见**，不能只写 diag（没人会去看日志）。
-                # 这是 v0.2 的硬要求：Tab 是 C 方案能日常使用的前提，静默失效等于
-                # 玩家以为「这游戏把桌面占住了」。
-                self.hint.set('Tab 键被其它程序占用，「按 Tab 还桌面」本次不可用，请用 Esc 退出')
-                diag.log('fishing: Tab 热键注册失败，已在界面上告知玩家')
             else:
-                self.hint.set('按 Tab 随时把桌面还给你 · 点「？」看怎么玩')
+                hint = '按 Tab 随时把桌面还给你'
+            if not self.tab.registered:
+                # Tab 注册失败必须**让玩家看见**，不能只写 diag（没人会去看日志）。
+                # 这里刻意不用 elif：降级和 Tab 失败是两件互不排斥的事，用 elif 的话
+                # 「桌面锁着排列 + Tab 又被占」就只会显示降级原因，玩家按 Tab 没反应
+                # 却没有任何解释。另外不要 write 到 self.status —— 那个字段每 50ms
+                # 被 show_view() 用游戏状态覆盖，写了也留不住。
+                hint = (f'{hint}（Tab 键被其它程序占用，退出请按 Esc）'
+                        if not self.degraded else
+                        f'{hint}；另外 Tab 键被其它程序占用，退出请按 Esc')
+                diag.log('fishing: Tab 热键注册失败，已在界面上告知玩家')
+            self.hint.set(f'{hint} · 点「？」看怎么玩')
             self.poll()
         except Exception as exc:
             self.fail(exc)
