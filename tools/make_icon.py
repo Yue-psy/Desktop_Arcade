@@ -312,15 +312,17 @@ def _ico_entries(data: bytes):
 def write_ico(path: Path, frames):
     """写多尺寸 ICO：小尺寸用 BMP、256 用 PNG 的**混合编码**。
 
-    为什么要混搭（这里踩过一次）：
+    为什么混搭：Pillow 的 ``bitmap_format='bmp'`` 会把 256×256 也写成裸 DIB，
+    单这一条 262,184 B，整份 ico 361 KB；换成混合编码后 98 KB。
+    256×256 用 PNG 也是各家图标工具与 Windows 文档的通行做法。
 
-    * Pillow 的 ``bitmap_format='bmp'`` 会把 256×256 也写成裸 DIB，
-      单这一条就 262,184 B —— 整份 ico 361 KB。体积倒是其次（exe 20 MB 量级），
-      关键是 256×256 用 PNG 才是 Windows 官方推荐做法，裸 DIB 在部分工具/旧系统上
-      读不出来，会表现为「大图标视图空白」。
-    * 干脆全用 PNG 只要 3 KB，但小尺寸用 PNG 对老 shell 是没必要的风险。
+    **这里要澄清一个不要写错的说法**：不能说「裸 DIB 会被系统拒绝」。
+    实测（``tests/test_icon.py::test_windows_icon_loader_accepts_every_frame``
+    同款的 ``CreateIconFromResourceEx`` 路径）两种编码 Windows 都接受、
+    回读尺寸位深都对。所以选 PNG 是为了**体积与惯例**，不是为了绕过系统限制。
+    真正的兼容性风险在小尺寸反向：≤128 用 PNG 对老 shell 是不必要的风险，
+    所以小尺寸坚持 BMP。
 
-    所以取通行做法：**≤128 用 BMP（兼容性最好），256 用 PNG（体积小、官方推荐）**。
     实现上不手搓 DIB（AND 掩码那部分很容易写错），而是让 Pillow 分别产出两种编码，
     再把各自正确的载荷按尺寸挑出来重组目录 —— 编码仍由 Pillow 负责，只有拼装是我们做的。
     """

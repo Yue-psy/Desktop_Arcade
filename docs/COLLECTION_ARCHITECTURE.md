@@ -532,13 +532,19 @@ excludes=[
 .venv\Scripts\python.exe tools\make_icon.py --preview
 ```
 
-**第三个坑：ICO 不能整份用 BMP 编码。** Pillow 的 `bitmap_format='bmp'` 会把
-256×256 也写成裸 DIB，单这一条就 262,184 B，整份 ico 361 KB。体积倒在其次
-（exe 20 MB 量级），关键是 **256×256 用 PNG 才是 Windows 官方推荐做法，
-裸 DIB 在部分环境会表现为「大图标视图空白」**。现在按主流图标工具的通行做法做混合编码：
-**≤128 用 BMP（兼容性最好）、256 用 PNG（官方推荐）**，ico 从 361 KB 降到 98 KB。
+**第三个坑：ICO 的编码策略要分清「体积」和「兼容性」，别把后者编出来。**
+Pillow 的 `bitmap_format='bmp'` 会把 256×256 也写成裸 DIB，单这一条 262,184 B，
+整份 ico 361 KB。现在做混合编码：**≤128 用 BMP、256 用 PNG**，ico 从 361 KB 降到 98 KB。
+
+这里有一条我差点写错的结论，记录下来免得后人再错：**不能说「256 用裸 DIB 会被系统拒绝」**。
+实测用 `CreateIconFromResourceEx`（就是 `tests/test_icon.py` 里那条测试走的路径）
+把两种编码都喂给 Windows 图标加载器，**都被接受、回读尺寸与位深都对**。
+所以 256 选 PNG 的理由是**体积与各家图标工具的通行惯例**，不是绕过某个系统限制。
+真正的风险方向在小尺寸反向——≤128 用 PNG 对老 shell 是不必要的风险，所以小尺寸坚持 BMP。
+
 编码本身仍交给 Pillow（手搓 DIB 容易把 AND 掩码写错），只有目录拼装是自己做的；
-`describe_ico()` 会逐档校验尺寸与编码格式，并读回确认 7 档齐全。
+`describe_ico()` 逐档校验尺寸与编码格式，测试里再用 Windows 加载器逐档验证一遍，
+并读回确认 7 档齐全。
 
 
 ---

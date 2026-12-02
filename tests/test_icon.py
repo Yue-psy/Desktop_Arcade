@@ -16,9 +16,11 @@
 """
 from __future__ import annotations
 
+import ctypes
 import importlib.util
 import struct
 import unittest
+from ctypes import wintypes
 from pathlib import Path
 
 from PIL import Image
@@ -26,6 +28,38 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parent.parent
 ICO_PATH = ROOT / 'assets' / 'desk-arcade.ico'
 PNG_PATH = ROOT / 'assets' / 'desk-arcade.png'
+
+# RT_ICON 的 3.0 格式版本号，CreateIconFromResourceEx 的 dwVer 参数。
+ICON_RESOURCE_VERSION = 0x00030000
+
+
+class ICONINFO(ctypes.Structure):
+    _fields_ = [
+        ('fIcon', wintypes.BOOL), ('xHotspot', wintypes.DWORD), ('yHotspot', wintypes.DWORD),
+        ('hbmMask', wintypes.HANDLE), ('hbmColor', wintypes.HANDLE),
+    ]
+
+
+class BITMAP(ctypes.Structure):
+    _fields_ = [
+        ('bmType', wintypes.LONG), ('bmWidth', wintypes.LONG), ('bmHeight', wintypes.LONG),
+        ('bmWidthBytes', wintypes.LONG), ('bmPlanes', wintypes.WORD),
+        ('bmBitsPixel', wintypes.WORD), ('bmBits', ctypes.c_void_p),
+    ]
+
+
+def bind(user32, gdi32):
+    """显式声明 argtypes：HANDLE 是 64 位，不声明会 OverflowError。"""
+    user32.CreateIconFromResourceEx.argtypes = [
+        ctypes.c_void_p, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD,
+        wintypes.LONG, wintypes.LONG, wintypes.UINT]
+    user32.CreateIconFromResourceEx.restype = wintypes.HANDLE
+    user32.GetIconInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(ICONINFO)]
+    user32.GetIconInfo.restype = wintypes.BOOL
+    user32.DestroyIcon.argtypes = [wintypes.HANDLE]
+    user32.DestroyIcon.restype = wintypes.BOOL
+    gdi32.GetObjectW.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p]
+    gdi32.GetObjectW.restype = ctypes.c_int
 
 
 def load_tool():
@@ -101,6 +135,39 @@ class IconTests(unittest.TestCase):
                         len(set(widths)), 1,
                         f'{size}px 的中间方块每行宽度恒定（{widths}），倾斜丢了，'
                         '图标退化成了三根等宽白条')
+
+    def test_windows_icon_loader_accepts_every_frame(self):
+        """让 Windows 自己的图标加载器逐档吃一遍，并回读尺寸/位深。
+
+        这条挡的是「目录写得对、载荷系统却读不了」：某档载荷被改坏、位深不对、
+        条目里的宽高与实际不符，Shell 就会在该尺寸下显示空白，而 Pillow 照样能
+        读回来、测试照样绿。PyInstaller 嵌图标走的也是这条等价路径，
+        所以这里通过就等于打包不会因图标失败。
+
+        注意它**不**用来区分 BMP 与 PNG 编码 —— 实测两种编码加载器都接受
+        （见 ``docs/COLLECTION_ARCHITECTURE.md`` 5.8：选 PNG 只是为了体积与通行做法，
+        不是为了绕过某个系统限制）。不要把它当成编码策略的守卫。
+        """
+        user32 = ctypes.windll.user32
+        gdi32 = ctypes.windll.gdi32
+        bind(user32, gdi32)
+
+        for width, height, bits, payload in ico_entries(ICO_PATH.read_bytes()):
+            with self.subTest(size=width):
+                buffer = ctypes.create_string_buffer(payload, len(payload))
+                icon = user32.CreateIconFromResourceEx(
+                    ctypes.cast(buffer, ctypes.c_void_p), len(payload),
+                    True, ICON_RESOURCE_VERSION, width, height, 0)
+                self.assertTrue(icon, f'{width}px 被 Windows 加载器拒绝')
+                try:
+                    info = ICONINFO()
+                    self.assertTrue(user32.GetIconInfo(icon, ctypes.byref(info)))
+                    bitmap = BITMAP()
+                    gdi32.GetObjectW(info.hbmColor, ctypes.sizeof(bitmap), ctypes.byref(bitmap))
+                    self.assertEqual((bitmap.bmWidth, bitmap.bmHeight), (width, height))
+                    self.assertEqual(bitmap.bmBitsPixel, 32)
+                finally:
+                    user32.DestroyIcon(icon)
 
     def test_artifacts_are_not_stale(self):
         """ico 必须与脚本当前逻辑逐点一致，挡住「改了比例忘了重新生成」。"""
