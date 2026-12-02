@@ -38,6 +38,11 @@ def _selftest() -> int:
         'comtypes', 'comtypes.client',
         # 本产品
         'dib', 'dib.config', 'dib.settings', 'dib.games', 'dib.games.base',
+        # 玩法入口是 `--game <id>` 的惰性导入，`dib.games` 只按字符串持有它，
+        # 静态分析看不到 —— spec 里补了 hiddenimports，这里也必须真导入一次，
+        # 否则「冻结包里少打了某个玩法」要到用户点卡片才炸。
+        # 包内 overlay / pond / rules / runner 由相对导入带进来，报错会点名具体模块。
+        'dib.games.fishing',
         'dib.shell', 'dib.panel', 'dib.art', 'dib.display', 'dib.diag',
         'dib.hotkeys', 'dib.instance', 'dib.paths', 'dib.balls', 'dib.body',
         'dib.table', 'dib.wallpaper', 'dib.white_ball', 'dib.watchdog',
