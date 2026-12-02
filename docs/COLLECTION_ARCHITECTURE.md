@@ -10,11 +10,11 @@
 | 路线 | fork 上游 `desktop-icon-billiards` v0.2.4（MIT），**保留 LICENSE 与 LXG 署名**，改造成 7 款玩法合一个 exe |
 | 启动器 | 新增 `dib/launcher.py`，普通 Tk 窗口卡片墙，**不碰任何图标**；点卡片拉起 `--game <id>` **子进程** |
 | 玩法隔离 | 一款玩法 = 一个子进程。进程边界把「谁 `begin` 谁 `restore`」的责任切干净 |
-| 首款新玩法 | 钓鱼（零位移、只读），接入规格见第 7 节 |
+| 首款新玩法 | 钓鱼。v0.1.0 是影子模式（零位移、只读）；**v2 起改成「图标进水池」**：全量搬动 + 退出逐字还原 + Tab 一键复位，安全模型见 7.6.2 |
 | 排名 / 排行榜 / 自动更新 / 成绩卡 | 已**物理删除**（5 个模块 + 4 个测试 + 3 个数据文件），程序零网络 |
 | 打包 | 上游 `build.ps1` 需要 `pwsh` 7，本机没有；已替换为纯 Python 的 `build.py`（+ `build.bat` 双击入口） |
 | 环境 | 本机自带 Python **缺 tkinter**，必须用 uv 拉取的 3.13.18；三个依赖均已装好并验证 |
-| 测试 | 摘除后 `python -m unittest discover -s tests -t . -v` → **161 tests OK**（底座 103 + 图标 7 + 钓鱼 51） |
+| 测试 | `python -m unittest discover -s tests -t .` → **205 tests**（底座 103 + 图标 7 + 钓鱼 67 + 冒烟闸门 28；`test_toolbar` 1 条为本机热键被占用，见 10.1） |
 
 三条不可动摇的工程红线：
 
@@ -65,7 +65,9 @@ desktop-icon-games/
 │   ├── launcher.py             # ★新增 卡片墙（唯一的主界面）
 │   ├── games/
 │   │   ├── __init__.py         # ★新增 玩法注册表 —— 新增玩法只改这一个文件
-│   │   └── base.py             # ★新增 GameSpec 数据契约 + 注册表自检
+│   │   ├── base.py             # ★新增 GameSpec 数据契约 + 注册表自检
+│   │   └── fishing/            # ★新增 钓鱼 v2：__init__ 宿主 / rules 规则 / layout 水带 /
+│   │                           #        stage 图标状态机 / overlay 绘制 / runner 30fps 帧循环
 │   │
 │   │   ── 通用底座（与玩法无关，可复用）──────────────────
 │   ├── shell.py                #   ShellDesktop + LayoutSession + atomic_json + PendingRecovery
@@ -160,20 +162,25 @@ desktop-icon-games/
 
 ### 2.3 谁能创建 `LayoutSession`（责任矩阵）
 
-| 角色 | 创建 session | `begin()` | `apply()`（写坐标） | `restore()` | 看门狗 |
+| 角色 | 创建 session | `begin()` | 写坐标 | `restore()` | 看门狗 |
 | --- | --- | --- | --- | --- | --- |
 | 启动器 `dib/launcher.py` | ❌ 永不 | ❌ | ❌ | ❌ | ❌ |
-| 台球 `dib/ui.py` | ✅ | ✅ `overlay_only=True` | ✅（`table` 的偏移） | ✅ 关窗路径 | ✅ |
-| 钓鱼（待实现） | ✅ | ✅ `overlay_only=True` | ❌ **禁止** | ✅ 关窗路径 | ✅ |
-| 看门狗 `dib/watchdog.py` | ✅ 只在父进程消失后 | ❌ | ❌ | ✅ | — |
+| 台球 `dib/ui.py` | ✅ | ✅ `overlay_only=True` | ✅ `apply()`（±4/±18 的小偏移） | ✅ 关窗路径 | ✅ |
+| 钓鱼 v0.1.0（影子模式） | ✅ | ✅ `overlay_only=True` | ❌ 禁止 | ✅ 关窗路径 | ✅ |
+| **钓鱼 v2（C 方案）** | ✅ | ✅ `overlay_only=False`（自动排列开着时降级回 `True`） | ✅ **只经 `LayoutSession.place()`**，主线程每帧一次 | ✅ 关窗路径，失败**拒绝退出** | ✅ **生命线** |
+| 看门狗 `dib/watchdog.py` | ✅ 只在父进程消失后 | ❌ | ❌（只走 `restore()`） | ✅ | — |
 
-**为什么只读玩法也要 `begin(overlay_only=True)`**：它做三件事，代价却几乎为零。
+**为什么 v0.1.0 的影子模式也要 `begin()`**：它做三件事，代价却几乎为零。
 
 1. 写 journal 并置 `active=True` → 与台球互斥：并发启动时第二次会拿到
    `PendingRecovery`，而不是两个进程同时接管桌面；
 2. 崩溃后 journal 里留有 `owner_pid` 与 `session_id`，看门狗有东西可读、可落盘；
 3. `overlay_only=True` 时 `begin()` **不改视图标志**、`restore()` 只把 `active` 置 False，
    不调用 `move()`，因此对桌面零副作用。
+
+**v2 为什么必须是 `overlay_only=False`**：图标真的要离开原位，`restore()` 就必须真的
+`move()` 回去；也正因为如此，v2 的 `restore()` 失败不再是「少一行日志」，而是
+「桌面还泡在水里」，所以失败一律拒绝退出，并把看门狗升级成生命线（见 7.6.2）。
 
 ### 2.4 异常路径
 
@@ -396,7 +403,7 @@ icacls dist\DeskArcade-0.1.0-win-x64.exe /setintegritylevel M
 | --- | --- | --- |
 | 冻结包完整性 | `exe --selftest` | **54 模块全通过**（含 `dib.games.fishing`） |
 | **能不能玩（新增）** | `exe --smoketest`：真建 `ShellDesktop()` + `items()` + `get_flags()` | **通过**，`items=48 flags=0x40200224`（构建时自动执行，见 5.5.1） |
-| 钓鱼真玩 | `--game fishing` + 合成鼠标抛竿 12 次 | **钓到 3 条**（`basket=3/8 score=12`）；Esc 退出码 0；journal `active=False`；**全程图标位移 0** |
+| 钓鱼真玩 | `--game fishing` + 合成鼠标抛竿 12 次 | **钓到 3 条**（`basket=3/8 score=12`）；Esc 退出码 0；journal `active=False`；**全程图标位移 0**（v0.1.0 是影子模式；v2 起改为「全量搬进水带 + 退出逐字还原」，见 7.6.2 与 9 节的 v2 实测记录） |
 | 台球真玩 | `--game billiards` + 按住 1.2s 松手 | 球台起、**击球生效**（按住时「力度 77%」，松手后「本局用时 00:03 / 图标入袋 1/45」）；退出码 0；journal `active=False`；图标位移 0、丢失 0 |
 | 图标是不是我们的 | 用 `ExtractIconExW` 取出 32×32 图标，与 `make_icon.render(32)` 逐像素比对 | **0 / 1024 像素不同**，恰好 3 色 |
 | 版本资源 | `GetFileVersionInfo` | `桌面游乐场` / `DeskArcade` / `DeskArcade-0.1.0-win-x64.exe` / 0.1.0 |
@@ -723,49 +730,59 @@ pyinstaller-6.22.3-py3-none-win_amd64.whl
 
 ## 7. 钓鱼玩法接入规格（首款新玩法）
 
-定位：**零图标位移**，只读桌面，作为「最安全的第一款」验证合集骨架。
+> **v2（C 方案）已经改了口径，读 7.1–7.5 之前先看这一条。**
+> 下面 7.1–7.5 写的是 v0.1.0「影子模式」的接入规格（**零位移、只读**）。分支
+> `feat/fishing-desktop-v2` 起，钓鱼改成「**图标进水池**」：真实图标会被搬进底部水带当鱼。
+> 安全前提因此从「一个坐标都不写」换成「**写了必须百分之百还原**」——
+> 写入通道只剩 `LayoutSession.place()` 一个，安全保证只剩「`restore()` 逐字还原 + 看门狗兜底」
+> 两条。差异清单、守卫改法与实测结论见 **7.6**。
+> 没有变的部分：稀有度表、挣扎窗口 `600 − rarity × 400`、三段收线、权重 `1 + 9 × rarity`、
+> 退出时序（restore 先于 destroy）、优雅降级与中文提示 —— 这些仍然按 7.1–7.5 执行。
 
-### 7.1 允许 / 禁止调用的底座接口
+### 7.1 允许 / 禁止调用的底座接口（v2 已更新）
 
 | 接口 | 用途 | 允许 |
 | --- | --- | --- |
 | `shell.ShellDesktop()` | 连接桌面 `IFolderView` | ✅ |
 | `ShellDesktop.items()` → `[{'id','x','y'}]` | 拿到图标身份与**当前位置**（决定鱼群/咬钩点） | ✅ 只读 |
 | `ShellDesktop.display_name(id)` | 拿显示名，用扩展名判稀有度 | ✅ |
-| `ShellDesktop.get_geometry()` | 虚拟屏尺寸与显示器数量，用于水面布局 | ✅ |
-| `overlay.desktop_listview()` / `listview_count()` / `item_rects()` | 拿图标的**屏幕矩形**，把浮标锚在真实图标上 | ✅ |
-| `overlay.map_rect()` | 桌面坐标 ↔ 屏幕坐标换算 | ✅ |
-| `overlay.artwork(identity, size)` | 取图标真实缩略图，作为「鱼饵/鱼」贴图 | ✅ |
-| `overlay.LayerSurface` | 复用的分层窗口表面（DIB + `UpdateLayeredWindow`） | ✅ 参照其写法 |
-| **`ShellDesktop.move()`** | 写坐标 | ❌ **禁止** |
-| **`ShellDesktop.set_flags()`** | 改自动排列/网格对齐 | ❌ **禁止** |
-| **`LayoutSession.apply()`** | 施加偏移 | ❌ **禁止** |
+| `ShellDesktop.get_geometry()` / `get_flags()` | 虚拟屏尺寸、显示器数量、排列标志 | ✅ 只读 |
+| `overlay.desktop_listview()` / `listview_count()` / `map_rect()` / `LayerSurface` | 水带层窗口与坐标换算 | ✅ |
+| **`LayoutSession.place(positions)`** | 把图标写到**绝对坐标** | ✅ **v2 唯一合法写坐标通道**，且只许在 `__init__.py` 的主线程 flush 循环里调 |
+| **`ShellDesktop.move()`** | 写坐标 | ❌ **禁止**（绕过 journal，写坏了没人还原得回来） |
+| **`ShellDesktop.set_flags()`** | 改自动排列/网格对齐 | ❌ **禁止**（只由 `LayoutSession.begin()/restore()` 内部调） |
+| **`LayoutSession.apply()`** | 施加 `-4 ≤ dx ≤ 4` 的小偏移 | ⛔ v2 不用：几百像素的搬动套不进这个安全区，硬用会 `ValueError` |
 
-> 钓鱼的 `GameSpec.touches_icons=False` 是这条禁令的机器可读声明，
-> `tests/test_games_registry.py::test_read_only_games_are_declared` 守着它。
+> v2 下 `GameSpec.touches_icons` 仍是 `False` —— 它声明的是「**退出后**不改变桌面」，
+> 也就是还原语义，而不是「运行中不碰图标」。守卫见 7.6 与
+> `tests/test_fishing_rules.py::WriteChannelRedLineTests`。
 
 ### 7.2 快照与还原
 
 ```python
 session = LayoutSession(ShellDesktop(), runtime_directory() / 'layout.json')
 session.restore()                                # 先清残留
-session.begin(overlay_only=True)                 # 只立标记，不改视图标志、不写坐标
-watchdog = spawn_watchdog(session.snapshot['session_id'])   # 复用 ui.py 的 spawn 写法
+session.begin(overlay_only=degraded)             # v2：默认 False＝本进程真的拥有图标处置权
+watchdog = spawn_watchdog(session.snapshot['session_id'])   # v2 起这条是生命线，不是保险
 ...
-session.restore()                                # 退出前必须成功（overlay_only → 只置 active=False）
+session.place(positions)                         # v2：主线程每帧一次，绝对坐标
+...
+session.restore()                                # 退出前必须成功；失败就拒绝退出
 ```
 
-崩溃时看门狗同样会跑 `restore()`；因为 `overlay_only=True`，它不会 `move()` 任何图标。
+崩溃时看门狗同样会跑 `restore()`：v2 下它会**真的把图标搬回去**（`overlay_only=False`），
+这也是「`taskkill /F` 之后桌面一位不差」唯一的实现方式。
 
-### 7.3 建议的模块划分
+### 7.3 建议的模块划分（v2 实际落地）
 
 ```
 dib/games/fishing/
-├── __init__.py      # main()：唯一对外入口，对应 entry='dib.games.fishing:main'
-├── rules.py         # 纯函数：稀有度表、鱼种抽取、计分、结算文案（无 I/O，好测）
-├── pond.py          # 钓场模型：由 items()/item_rects() 生成鱼群与咬钩点（纯数据）
-├── overlay.py       # FishingOverlay：水面、浮标、鱼影的分层窗口（参照 BilliardsOverlay）
-└── runner.py        # FishingRunner：60fps 线程（参照 runner.py，但独立，不改 runner.py）
+├── __init__.py      # main()：唯一对外入口；**唯一写坐标的地方**（主线程 flush 循环）
+├── rules.py         # 纯函数：稀有度表、鱼种抽取、计分、结算文案、暂停/恢复（无 I/O，好测）
+├── layout.py        # 水带规划：行数/列数/格心/装不下时的降级（纯算术）
+├── stage.py         # 图标状态机：浮动、咬钩、脱杆、回原位、Tab 复位（纯算术）
+├── overlay.py       # FishingOverlay：水面、钩子、力度、挣扎圈、HUD（只画，不写坐标）
+└── runner.py        # FishingRunner：30fps 线程，只算不写（COM 有 STA 亲和性）
 ```
 
 对应注册表条目（已在 `dib/games/__init__.py` 里，等模块落地即自动点亮）：
@@ -774,6 +791,12 @@ dib/games/fishing/
 GameSpec(id='fishing', title='钓鱼', subtitle='只读图标，零位移，最安全的解压玩法',
          accent='#7cc6ff', entry='dib.games.fishing:main', touches_icons=False)
 ```
+
+> **v2 遗留（待产品确认，本轮没动）**：`subtitle` 里的「零位移」在 v2 下已经不准确了。
+> 卡片文案属于产品口径，改它要连带改 `dib/games/__init__.py`（本轮明确不许碰）与
+> `tests/test_games_registry.py` 里那句注释，所以只登记不改。
+> `touches_icons=False` 保持不动：它的语义是「**退出后**桌面一位不差」，
+> 与 v2 的还原承诺一致。
 
 ### 7.4 稀有度规则（按显示名扩展名，**大小写不敏感**）
 
@@ -798,13 +821,17 @@ DEFAULT_RARITY = 0.3      # 目录、无扩展名、其它后缀
 
 * Esc / 关窗 / `Ctrl+Alt+X` → `session.restore()` 成功后 `root.destroy()`，进程退出；
 * 启动器侧无感：子进程退出即 `deiconify()`，不需要钓鱼回调任何东西；
-* 若某次钓鱼「钓到」了某个图标，**只是画面表现**，绝不动真实位置。
+* **v2**：钓中一个图标 → 它先飞到钩子上（250ms 缓出）→ 高亮 1 秒 → 飞回**快照里的原始坐标**
+  （350ms 缓入），回到原位后就不再参与浮动；脱杆则原地抖 200ms 再回水带格子。
+  也就是「钓得越多，桌面越接近正常」；
+* **v2**：`Tab` 是硬功能 —— 全部图标瞬间回原位、计时暂停，再按一次回到水里。
+  它比任何视觉效果都重要（同事走过来要发文件时，玩家得能一秒切回正常桌面）。
 
-### 7.6 首版实现（`dib/games/fishing/`）的代码审计结果
+### 7.6 v0.1.0 审计结论与 v2 的差异（C 方案）
 
-交付形态：5 个模块 1740 行 + `tests/test_fishing_rules.py` 51 条用例，
-模块划分与本规格的 7.3 一致（`__init__` 宿主 / `overlay` 分层窗口 / `pond` 鱼群 /
-`rules` 规则层 / `runner` 帧循环）。以下为逐条审计。
+#### 7.6.1 v0.1.0（影子模式）审计结论 —— 历史记录，P1–P5 已全部修掉
+
+交付形态：5 个模块 1740 行 + `tests/test_fishing_rules.py` 51 条用例。以下为逐条审计。
 
 | 检查项 | 结论 | 依据 |
 | --- | --- | --- |
@@ -812,18 +839,42 @@ DEFAULT_RARITY = 0.3      # 目录、无扩展名、其它后缀
 | 绕开 `begin(overlay_only=True)` | **无** | `__init__.py` 走「restore 清旧账 → 新建 session → `begin(overlay_only=True)`」；`shell.py` 在该参数下直接 `return items`，不执行 `set_flags(ARRANGE_MASK, 0)` |
 | `restore()` 在 `root.destroy()` 之前且失败拒绝退出 | **是** | `close()` 顺序 restore → 成功才 `closing=True` → 关热键 → `CloseHandle` → `destroy()`；失败弹 warning 后 `return` |
 | `ShellDesktop()` 无桌面会话时优雅降级 | **是** | `start()` 整体捕获 → `describe_error()` 追加「远程桌面/服务会话/沙箱」解释并附出错位置 → 中文弹窗；另硬校验「无主显示器」「桌面图标被隐藏」两种情况 |
-| 整个包对 `desktop` 的调用 | 仅 3 处，**全只读** | `get_geometry()` ×2、`display_name()` ×1，外加 `item_rects()` / `listview_count()` / `artwork()` |
 | 隐藏图标列表 | **从不** | 明确不 `ShowWindow(listview, SW_HIDE)`，所以 `close()` 也不需要 `SW_SHOWNA` 兜底 |
 
-**审计发现（均已转给实现方，不阻塞合并）**
+**审计发现（均已修，不阻塞合并）**
 
 | 编号 | 问题 | 性质 |
 | --- | --- | --- |
-| P1 | 启动清旧账失败时连 Esc 都退不出去：残留 journal 若是台球的（`overlay_only=False`）且改过分辨率，`restore()` 抛 `PendingRecovery` → `fail()` 里再抛 → `close()` 又抛 → 每次重试必然失败，只能杀进程 | **底座问题，台球同样存在**（`ui.py` 与 `fishing/__init__.py` 是逐字重复的同一段）。建议引入 `owned` 语义：只有本次会话真正 `begin()` 成功才强制 restore |
-| P2 | `FishingRunner.stop()` 的 `join(5)` 超时抛异常，冒泡进 `close()` → 同样的退不出死锁，且卡住的线程不会自愈 | 钓鱼引入。原则：**只有做过位移的会话才值得为 restore 卡住退出**，`overlay_only` 会话不该 |
-| P3 | `fail()` 里 `_report()` 新建了第二个 `tk.Tk()`，会替换 `tk._default_root`，之后任何 `tk.StringVar()` 都抛 | 钓鱼引入。当前因 `fail()` 结尾立刻 destroy 而侥幸未暴露；建议复用 `self.root` |
-| P4 | `LAYER_CLASS` / 线程名仍写 `DesktopIconGames*` | 纯命名，底座侧同类四处已在 `faff1c9` 清掉 |
-| P5 | `spawn_watchdog()` 抛异常时 overlay 的 4 个分层子窗口不会被 close | 进程随即退出，无实害 |
+| P1 | 启动清旧账失败时连 Esc 都退不出去：残留 journal 若是台球的（`overlay_only=False`）且改过分辨率，`restore()` 抛 `PendingRecovery` → `fail()` 里再抛 → `close()` 又抛 → 每次重试必然失败，只能杀进程 | **底座问题，台球同样存在**（`ui.py` 与 `fishing/__init__.py` 是逐字重复的同一段）。修法：引入 `owned` 语义 —— 只有本次会话真正 `begin()` 成功才强制 restore |
+| P2 | `FishingRunner.stop()` 的 `join(5)` 超时抛异常，冒泡进 `close()` → 同样的退不出死锁 | 钓鱼引入。原则：**只有做过位移的会话才值得为 restore 卡住退出** |
+| P3 | `fail()` 里 `_report()` 新建了第二个 `tk.Tk()`，会替换 `tk._default_root` | 钓鱼引入。改为复用 `self.root` |
+| P4 | `LAYER_CLASS` / 线程名仍写 `DesktopIconGames*` | 纯命名，已跟产品名同步 |
+| P5 | `spawn_watchdog()` 抛异常时 overlay 的分层子窗口不会被 close | 进程随即退出，无实害 |
+
+#### 7.6.2 v2 的新红线（这条比 7.6.1 所有条目都重要）
+
+v0.1.0 的安全模型是「**不写坐标**」。v2 推翻了它 —— 图标必须被搬进水里，写坐标不可避免。
+所以安全模型换成两条，缺一条都不许发版：
+
+1. **写坐标只有一条通道**：`LayoutSession.place()`，且只在主线程（`flush_positions`）
+   调用一次/帧。`ShellDesktop.move()` / `set_flags()` 在钓鱼包内**一次都不许出现**；
+2. **`restore()` 必须逐字还原**：它只依据 journal 的 `snapshot['items']`，
+   不看 `last`，所以搬过多少次都不影响结果；`owned` 为 True 时 restore 失败就**拒绝退出**。
+
+配套的三处改动（缺一件这轮不算完成）：
+
+| 改动 | 内容 |
+| --- | --- |
+| 守卫重写 | `WriteChannelRedLineTests`：`move` / `set_flags` / `SelectAndPositionItems` 全包禁名；`place` / `apply` 只许出现在 `__init__.py` 且接收者必须是 session。**新增正控测试** `test_the_guard_actually_catches_a_bypass`：把 7 种绕过写法逐个喂给守卫，必须全部报错 —— 否则「加完新入口、守卫还绿着」的漏洞会原样保留 |
+| 还原保证测试 | `RestoreGuaranteeTests`：纯内存假桌面 + 45 个图标 → `place()` 搬到 y+600 的水带 → `restore()` → 坐标与顺序**逐项相同**、`missing=0`、flags 复原；另加「搬到一半分辨率变化 → `PendingRecovery` 且快照仍在、`active` 仍为 True」 |
+| 文档同步 | 本节 + 7.1/7.2/7.3/7.5 + 5.4 备注 + 9 节验收记录 |
+
+`place()` 为什么能和 `apply()` 并存（而不是把 `apply()` 的边界放宽）：
+`apply()` 的 `-4 ≤ dx ≤ 4 / -4 ≤ dy ≤ 18` 是台球验证过的**位移安全区**，
+钓鱼要搬几百像素，硬套这个区间只会 `ValueError`。两者**共用同一份 journal、
+同一条 restore 路径**，所以多一个入口并没有削弱还原保证 —— 削弱的是「位移很小」
+这个前提，而那个前提本来就不是安全保证，只是一个经验值。它被替换成了 7.6.2 的第 2 条，
+并由 `RestoreGuaranteeTests` 覆盖。
 
 ---
 
@@ -887,6 +938,30 @@ DEFAULT_RARITY = 0.3      # 目录、无扩展名、其它后缀
 - [x] **发现并修掉「自检假绿灯」**：`--selftest` 只 import，看不见 comtypes 运行时
       现场生成包装这条路径；补 `--smoketest` + `build.py` 强制闸门（见 5.5.1、10.1.1）
 
+**v2（C 方案：图标进水池）已实测 —— 2026-12-02，48 图标真实桌面**
+
+> 这一轮的验收口径只有三条硬指标，外加一条看门狗。本机桌面默认带「对齐到网格」
+> （`0x40200224`，`ARRANGE_MASK` 命中），游戏会正确降级成影子模式，所以下面第一组
+> 是**临时清掉 ARRANGE 位**跑出来的；跑完已把玩家原来的 `0x40200224` 写回去并核对。
+
+- [x] **指标 1：整体搬进去** —— `fishing: band=(8, 888, 1912, 1032) rows=2 columns=34
+      capacity=68 fish=48 overflow=0 degraded=False`；进游戏后 48 个图标 **48/48 落在水带内**，
+      且按「图标本体 48×48 不露边」判定 **水带外 0 个**（不是只看左上角）
+- [x] **指标 2：整体搬回来** —— Esc/关窗退出码 **0**；与进入前的稳定基线逐项比对
+      **位移 0、丢失 0**；`flags` 复原
+- [x] **指标 3：journal** —— 退出后 `active=False`
+- [x] **`taskkill /F` → 看门狗还原**（原来挂在「未验证」第 4 条，现已实测）：
+      杀掉前进水带 48/48 → 强杀后进程内的 `restore()` 必然没机会跑 → 看门狗把 48 个图标
+      全部搬回原位，**位移 0、丢失 0**，journal `active=False`
+- [x] **默认配置（对齐到网格开着）下降级正确** —— 日志
+      `fishing degraded to shadow mode: arrange=True reason=-`；运行中位移 **0/48**；
+      journal `overlay_only=True`；退出码 0；退出后位移 0、丢失 0、`active=False`。
+      即：玩家不改桌面设置时，游戏**一个坐标都不写**
+- [x] **单测**：`tests/test_fishing_rules.py` **67 条**全绿（v0.1.0 是 51 条）；
+      新增重点：`RestoreGuaranteeTests`（45 图标搬 600px 后逐字还原、
+      分辨率变化时保留快照）与 `WriteChannelRedLineTests`（含**正控**，证明守卫
+      真的会抓 `place`/`move` 绕过）
+
 - [x] 品牌图标代码生成并通过逐尺寸客观验收：7 档 ICO 每档均满足
       「色数 = 3（透明/底色/白）+ 白色连通域 = 3（三块不粘连）」；
       倾斜在 24/32/48/64/128/256 六档均判定可辨，16px 因像素预算不足只告警（见 5.8）
@@ -902,7 +977,15 @@ DEFAULT_RARITY = 0.3      # 目录、无扩展名、其它后缀
    （`--smoketest` 与两个玩法都走这条路）；仍需在**多显示器/高 DPI** 下复核。
 3. **多显示器 / 高 DPI**（125% / 150% / 双屏负坐标）：`LayerSurface` 与
    `session.apply()` 的位移边界（`-4 ≤ dx ≤ 4`、`-4 ≤ dy ≤ 18`）需要实机复核。
-4. **看门狗在任务管理器强杀下的还原**：需要人工 `taskkill /F` 验证一次。
+4. **看门狗在任务管理器强杀下的还原**：~~需要人工 `taskkill /F` 验证一次~~ →
+   **v2 已实测通过**（48 图标搬进水带后 `taskkill /F`，看门狗搬回原位、位移 0、丢失 0），见上。
+   仍待复核的是「**玩法进程 + 看门狗同时被杀**」这种极端情况（例如整机蓝屏前的强制关机），
+   那种场景只能靠 journal 残留 + 下次启动的 `cleaner.restore()` 兜底。
+4b. **v2 多显示器 / 高 DPI**：水带只铺主屏底部、格距 56px 是**物理像素**，
+   DPI 150% 下图标视觉尺寸会变、格子可能偏挤；`place()` 走的绝对坐标也需要在负坐标
+   （副屏在左）场景下复核。本轮只在本机 1920×1080 / 96 DPI 验过。
+4c. **v2 的观感**（浮动幅度、30fps 是否够顺、钓中飞行是否跟手）：只做了数值单测与
+   截图核对，人手感必须真人确认。
 5. **第三方桌面替代软件**（如 StartAllBack 之类）下的图标读取 —— 上游本就明确不支持。
 6. **游戏内「怎么玩」面板的人工可读性**：截图核对过无截断、无方块，但字号/对比度
    在不同 DPI 下的实际观感要真人看。
