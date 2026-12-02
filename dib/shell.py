@@ -11,6 +11,7 @@ import json
 import os
 import time
 import uuid
+import warnings
 from pathlib import Path
 
 # FWF_AUTOARRANGE | FWF_SNAPTOGRID: the two view flags that snap icons to a grid.
@@ -35,6 +36,16 @@ class PendingRecovery(RuntimeError):
     """A desktop layout snapshot is still active and must be recovered first."""
 
 
+class ArrangeLocked(RuntimeError):
+    """视图标志关不掉：自动排列 / 网格对齐被别的东西锁住了。
+
+    单独一个类型是为了让调用方能**区分**「关不掉排列」和「其它启动失败」：
+    前者可以降级成影子模式继续玩（一个坐标都不写），后者必须报错退出。
+    继承 ``RuntimeError`` 是刻意的 —— 台球（``dib/ui.py``）那边只捕 ``RuntimeError``，
+    加这个子类不会改变它的行为。
+    """
+
+
 def atomic_json(path, data):
     """Write JSON atomically so a crash never leaves a partial journal."""
     path = Path(path)
@@ -55,6 +66,8 @@ class LayoutSession:
         self.snapshot = None
         self.baseline = {}
         self.last = {}
+        # 本会话是否真的写过坐标。``abandon()`` 靠它拦「写过了还想放弃」。
+        self.wrote = False
 
     def begin(self, overlay_only=False):
         """Persist the layout, then disable snapping unless this is an overlay run."""
@@ -77,17 +90,39 @@ class LayoutSession:
         }
         self.baseline = {item['id']: (int(item['x']), int(item['y'])) for item in items}
         self.last = dict(self.baseline)
+        self.wrote = False
         atomic_json(self.journal, self.snapshot)
         if overlay_only:
             return items
         try:
             self.backend.set_flags(ARRANGE_MASK, 0)
             if self.backend.get_flags() & ARRANGE_MASK:
-                raise RuntimeError('无法暂时关闭图标自动排列/网格对齐。')
+                raise ArrangeLocked('无法暂时关闭图标自动排列/网格对齐。')
         except Exception:
-            self.restore()
+            # 半途失败时**不能** restore()：那时坐标一个都还没动，而 restore() 会
+            # 真的全量 move() 一次；在「排列被锁住」的机器上这些写入会被 Shell 吸回，
+            # 于是 restore() 里的复核失败、抛 PendingRecovery —— 真正的失败原因
+            # （关不掉排列）就被一个更吓人的「桌面未恢复」盖掉了。
+            self.abandon()
             raise
         return items
+
+    def abandon(self):
+        """放弃一份**还没写过坐标**的会话：把 journal 收尾，不 move 任何图标。
+
+        只有 ``begin()`` 半途失败才该用它。已经写过坐标还调用会被拒 —— 那种情况
+        必须走 :meth:`restore`，因为桌面确实被改动过。
+        """
+        if self.snapshot is None:
+            return
+        if self.wrote:
+            raise RuntimeError('已经写过坐标的会话不许放弃，必须 restore()')
+        try:
+            self.backend.set_flags(ARRANGE_MASK, int(self.snapshot['flags']) & ARRANGE_MASK)
+        except Exception as exc:  # noqa: BLE001 - 收尾尽力而为，别掩盖真原因
+            warnings.warn(f'放弃会话时写回视图标志失败：{exc}')
+        self.snapshot.update(active=False, abandoned_at=time.time())
+        atomic_json(self.journal, self.snapshot)
 
     def apply(self, offsets):
         """Move icons by small offsets relative to the journaled baseline."""
@@ -111,7 +146,42 @@ class LayoutSession:
         if positions:
             self.backend.move(positions)
             self.last.update(positions)
+            self.wrote = True
         return len(positions)
+
+    def place(self, positions):
+        """Move icons to **absolute** positions (screen coordinates).
+
+        Why this exists next to :meth:`apply`:
+
+        * ``apply`` 把位移限制在台球验证过的安全区间（``-4 ≤ dx ≤ 4``、``-4 ≤ dy ≤ 18``），
+          因为台球只需要把图标轻微推开一点点；
+        * 钓鱼 C 方案要把整桌面图标搬进底部水带，位移是几百像素，硬套 ``apply`` 会
+          ``ValueError``。
+
+        两者**共用同一份 journal 与同一条 restore 路径**：位置先写进 ``last``，
+        退出时 ``restore()`` 依据 ``snapshot['items']`` 逐字还原（不看 ``last``），
+        所以多开这个入口不会削弱「一定还原得回去」这个保证。
+
+        只写「与上次不同」的条目：30fps 下大部分图标每帧确实在动，但静止的图标
+        （已回原位、容量溢出留在地上的）不会被反复推一遍，减少 Shell 调用。
+        """
+        if not self.snapshot or not self.snapshot.get('active'):
+            raise RuntimeError('No active layout session')
+        if list(self.backend.get_geometry()) != self.snapshot['geometry']:
+            raise PendingRecovery('显示器布局或分辨率已变化；已暂停，布局快照保留。')
+        changed = {}
+        for identity, (x, y) in positions.items():
+            if identity not in self.baseline:
+                continue
+            point = (int(round(x)), max(0, int(round(y))))
+            if self.last.get(identity) != point:
+                changed[identity] = point
+        if changed:
+            self.backend.move(changed)
+            self.last.update(changed)
+            self.wrote = True
+        return len(changed)
 
     def restore(self):
         """Restore the journaled layout and view flags, then close the session."""
@@ -154,6 +224,7 @@ class LayoutSession:
         self.snapshot.update(active=False, restored_at=time.time())
         atomic_json(self.journal, self.snapshot)
         self.last = dict(target)
+        self.wrote = False
         return {
             'success': True,
             'restored': len(target),
