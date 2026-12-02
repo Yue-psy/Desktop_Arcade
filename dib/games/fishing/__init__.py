@@ -36,7 +36,7 @@ from ...hotkeys import Hotkeys
 from ...instance import acquire_instance, claim_instance_mutex
 from ...panel import BG, CARD, FONT, MUTED, TEXT
 from ...paths import runtime_directory
-from ...shell import LayoutSession, ShellDesktop
+from ...shell import LayoutSession, PendingRecovery, ShellDesktop
 from .overlay import FishingOverlay
 from .runner import FishingRunner
 
@@ -82,6 +82,9 @@ class FishingApp:
         self.instance_handle = instance_handle
         self.runner = None
         self.session = None
+        # 「本进程是否真的持有过一份快照」。只有它为 True，``restore()`` 失败才值得
+        # 拒绝退出 —— 见 ``close()`` 里那段说明（架构文档 7.6 的 P1）。
+        self.owned = False
         self.watchdog = None
         self.hotkeys = None
         self.closing = False
@@ -171,9 +174,15 @@ class FishingApp:
             try:
                 cleaner.restore()
             except Exception as exc:  # noqa: BLE001 - PendingRecovery 之类
-                raise RuntimeError(f'上一次的桌面图标布局没能自动恢复：{exc}') from exc
+                # 这份残留不是本进程产生的，所以提示玩家「先去主程序恢复」，
+                # 然后放行退出（self.owned 仍是 False，close() 不会拦）。
+                raise RuntimeError(
+                    '检测到上一次未完成恢复（可能是其他玩法异常退出），'
+                    f'请先运行主程序完成恢复。\n\n原始原因：{exc}') from exc
             self.session = LayoutSession(desktop, self.journal)
             items = self.session.begin(overlay_only=True)
+            # begin() 成功之后才算「本进程持有了快照」。
+            self.owned = True
             for item in items:
                 # 名字在这里一次性拍进快照。之后整局都不再读桌面：
                 # 用户正在改名时实时读到的可能是空串，会让稀有度和窗口时长抖动。
@@ -274,16 +283,26 @@ class FishingApp:
         if self.session is not None:
             self.session.restore()
             self.session = None
+            self.owned = False
 
     def close(self):
         if self.closing:
             return
         try:
             self.restore()
-        except Exception as exc:  # PendingRecovery 之类：拒绝退出，让玩家重试
-            messagebox.showwarning(config.PRODUCT_NAME,
-                                   f'桌面恢复未完成：{exc}\n\n请重试退出。', parent=self.root)
-            return
+        except PendingRecovery as exc:
+            # 拒绝退出只有一个理由：**保护本进程真正做过的位移**，好让玩家重试。
+            # 钓鱼是 overlay_only 会话，一个坐标都没写过，``restore()`` 只会把
+            # journal 的 active 置 False，正常情况根本抛不出这个异常；真抛出来
+            # 只可能是拿到了别人残留的快照 —— 为它卡住退出毫无保护价值，
+            # 反而会让玩家连 Esc 都退不出去（架构文档 7.6 的 P1）。
+            if self.owned:
+                messagebox.showwarning(config.PRODUCT_NAME,
+                                       f'桌面恢复未完成：{exc}\n\n请重试退出。', parent=self.root)
+                return
+            diag.log(f'fishing close: 放行退出，残留快照不由本进程持有：{exc}')
+        except Exception as exc:  # noqa: BLE001 - 退出路径尽力而为
+            diag.log(f'fishing close: 恢复时出现意外错误，继续退出：{exc}')
         self.closing = True
         if self.hotkeys is not None:
             try:
