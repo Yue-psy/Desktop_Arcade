@@ -19,7 +19,7 @@ v0.2.0 收录两款玩法：
 
 ## 下载与运行
 
-到 [Releases](https://github.com/Yue-psy/desktop-arcade/releases) 下载 `DeskArcade-0.2.0-win-x64.exe`，双击即可，不需要安装 Python 或任何运行库。
+到 [Releases](https://github.com/Yue-psy/Desktop_Arcade/releases) 下载 `DeskArcade-0.2.0-win-x64.exe`，双击即可，不需要安装 Python 或任何运行库。
 
 | 操作 | 说明 |
 |---|---|
