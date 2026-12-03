@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -39,6 +40,7 @@ def load(module_name: str, filename: str):
 
 BUILD = load('build_gate_under_test', 'build.py')
 APP = load('app_entry_under_test', 'app.pyw')
+VERSION_INFO = load('version_info_under_test', 'tools/gen_version_info.py')
 
 
 def payload(**fields):
@@ -241,6 +243,64 @@ class BuildWiringTests(unittest.TestCase):
         body = source[start:end]
         for destructive in ('unlink', 'remove(', 'rmtree', 'rmdir'):
             self.assertNotIn(destructive, body, f'冒烟失败路径不允许 {destructive}')
+
+
+class VersionResourceIdentityTests(unittest.TestCase):
+    """exe「属性 → 详细信息」里的作者位必须是产品作者。
+
+    这一页是用户右键就能看到的作者入口，随包发布后改不动。MIT 义务只要求
+    **保留上游版权声明**（``upstream ... LXG (MIT)`` 那句），不要求在
+    ``CompanyName`` 里继续挂上游作者。所以这里的断言刻意是**正向**的：
+    ``CompanyName`` 恰好等于产品作者、两个自由文本字段里产品作者出现在上游**之前**。
+    写成「整串不含 LXG」会把合规的 MIT 声明一起判死。
+    """
+
+    # 静态验收逐字比对的四项：这一轮只换作者位，不碰产品名与文件名。
+    PINNED = {
+        'FileDescription': '桌面游乐场',
+        'ProductName': '桌面游乐场',
+        'InternalName': 'DeskArcade',
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = VERSION_INFO.build_version_info('0.2.0')
+        # 允许字段折行（长字符串会跨两行），所以 key/value 之间的空白用 \s* 吃掉。
+        cls.fields = dict(re.findall(r"StringStruct\(\s*'(\w+)',\s*'((?:[^'\\]|\\.)*)'\s*\)", cls.text))
+
+    def test_the_generated_file_carries_every_expected_field(self):
+        for key in ('CompanyName', 'LegalCopyright', 'Comments', 'FileDescription',
+                    'ProductName', 'InternalName', 'OriginalFilename',
+                    'FileVersion', 'ProductVersion'):
+            self.assertIn(key, self.fields)
+
+    def test_the_product_author_owns_company_name(self):
+        self.assertEqual(self.fields['CompanyName'], 'Soul_Yield')
+
+    def test_copyright_and_comments_lead_with_the_product_author(self):
+        for key in ('LegalCopyright', 'Comments'):
+            value = self.fields[key]
+            self.assertIn('Soul_Yield', value, key)
+            # 作者位顺序：产品作者在前，上游只以「upstream … LXG (MIT)」的形式收尾。
+            self.assertLess(value.index('Soul_Yield'), value.index('LXG'), value)
+            self.assertIn('upstream', value, key)
+            self.assertIn('MIT', value, key)
+
+    def test_the_mit_notice_is_still_present(self):
+        self.assertIn('upstream (c) LXG (MIT)', self.fields['LegalCopyright'])
+        self.assertIn('upstream LXG (MIT)', self.fields['Comments'])
+
+    def test_the_changed_fields_are_pure_ascii(self):
+        """VERSIONINFO 走编译器代码页：非 ASCII 会让属性页乱码或直接构不出来。"""
+        for key in ('CompanyName', 'LegalCopyright', 'Comments'):
+            self.assertTrue(self.fields[key].isascii(), f'{key} 含非 ASCII: {self.fields[key]!r}')
+
+    def test_the_fields_pinned_by_static_review_are_untouched(self):
+        for key, expected in self.PINNED.items():
+            self.assertEqual(self.fields[key], expected)
+        self.assertEqual(self.fields['FileVersion'], '0.2.0')
+        self.assertEqual(self.fields['ProductVersion'], '0.2.0')
+        self.assertEqual(self.fields['OriginalFilename'], 'DeskArcade-0.2.0-win-x64.exe')
 
 
 class ProductArtifactNameTests(unittest.TestCase):

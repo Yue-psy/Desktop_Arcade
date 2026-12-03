@@ -49,15 +49,16 @@ VSVersionInfo(
       [
       StringTable(
         '080404B0',
-        [StringStruct('CompanyName', 'LXG'),
+        [StringStruct('CompanyName', 'Soul_Yield'),
         StringStruct('FileDescription', '桌面游乐场'),
         StringStruct('FileVersion', '{version}'),
         StringStruct('InternalName', 'DeskArcade'),
-        StringStruct('LegalCopyright', '上游 by LXG (MIT)'),
+        StringStruct('LegalCopyright', 'Copyright (c) 2026 Soul_Yield; upstream (c) LXG (MIT)'),
         StringStruct('OriginalFilename', 'DeskArcade-{version}-win-x64.exe'),
         StringStruct('ProductName', '桌面游乐场'),
         StringStruct('ProductVersion', '{version}'),
-        StringStruct('Comments', 'by LXG (MIT) · fork: desktop-icon-games')])
+        StringStruct('Comments',
+                     'by Soul_Yield (Douyin @Soul_Yield) - https://github.com/Yue-psy; upstream LXG (MIT)')])
       ]),
     VarFileInfo([VarStruct('Translation', [2052, 1200])])
   ]

@@ -983,7 +983,8 @@ restore 的复核随即失败、抛 `PendingRecovery`，把真正的原因（关
 | 互斥体 | `Local\DeskArcade`（玩法）；`Local\DeskArcadeLauncher`（启动器，与玩法互不抢占） |
 | 共享守卫 | `Local\MusicRhythmNativeV2` **名字刻意不改** —— 与「桌面蹦迪」互斥，改了两者会同时接管图标层 |
 | 品牌图标 | `tools/make_icon.py` 代码绘制（深灰蓝圆角底 + 三白块、中间右倾 15°、两色），产出 `assets/desk-arcade.{png,ico}`；16×16 的倾斜限制见 5.8 |
-| 上游署名 | `LICENSE` 原样；`config.AUTHOR/UPSTREAM_URL/UPSTREAM_VERSION` 保留；启动器页脚显示「上游 LXG（MIT）」 |
+| 上游署名 | `LICENSE` 原样；`config.AUTHOR/UPSTREAM_URL/UPSTREAM_VERSION` 保留；启动器页脚显示「作者 Soul_Yield · 上游 LXG（MIT）」 |
+| 版本资源作者位 | `tools/gen_version_info.py`：`CompanyName=Soul_Yield`，`LegalCopyright`/`Comments` 以产品作者起头并在结尾保留 `upstream (c) LXG (MIT)`；`FileDescription`/`ProductName`/`InternalName`/`OriginalFilename` 逐字不动，由 `tests/test_build_gate.py::VersionResourceIdentityTests` 钉死 |
 | 图标 | 仍用 `assets/desk-arcade.ico`（中性，不含台球元素风险可控）；**品牌图标由设计侧另出**，替换后跑 `python tools/make_icon.py` |
 
 ---

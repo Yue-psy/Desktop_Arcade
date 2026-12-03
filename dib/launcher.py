@@ -71,9 +71,10 @@ class Launcher:
 
         footer = tk.Frame(self.root, bg=BG, padx=24, pady=12)
         footer.pack(fill='x')
-        # 页脚只标注**上游来源**（MIT 义务）：作者入口已经换成产品作者，
-        # 把 CREDIT 放在「上游」后面会指错人，所以这里用 AUTHOR。
-        tk.Label(footer, text=f'v{config.VERSION}  ·  上游 {config.AUTHOR}（MIT）',
+        # 页脚是两个人都写：产品作者（玩家该找的人）+ 上游（MIT 义务）。
+        # 只写「上游 LXG（MIT）」合规但把作者藏了；只写作者则丢掉来源。
+        tk.Label(footer,
+                 text=f'v{config.VERSION}  ·  作者 {config.CREATOR}  ·  上游 {config.AUTHOR}（MIT）',
                  font=(FONT, 8), fg=DISABLED, bg=BG).pack(side='left')
         tk.Label(footer, text='纯本地运行，不联网', font=(FONT, 8),
                  fg=DISABLED, bg=BG).pack(side='left', padx=(12, 0))
