@@ -42,7 +42,7 @@ class TableArtTests(unittest.TestCase):
     def test_credit_is_drawn_faintly_in_the_bottom_margin_between_pockets(self):
         game = BilliardsMotion((0, 0, 1600, 1000), [(64, 64)] * 2)
         plain, ox, oy = table_art(game)
-        credited, _, _ = table_art(game, None, 'GitHub@liuxiaogang-com')
+        credited, _, _ = table_art(game, None, 'GitHub@Yue-psy')
         left, top, right, bottom = game.bounds
         # The text lives in the margin below the table, around three quarters of the way across.
         x0, x1 = round(left + game.width * .55 - ox), round(left + game.width * .95 - ox)

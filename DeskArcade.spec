@@ -57,7 +57,11 @@ a = Analysis(
     [entry_script],
     pathex=[],
     binaries=[],
-    datas=[(icon_path, 'assets'), (os.path.join(base_dir, 'assets', 'donation.jpg'), 'assets'),
+    # 赞赏码是显式清单（不是整目录 add-data）：漏一张就是个死图，
+    # 与 ``dib/config.py`` 的 ``DONATION_IMAGES`` 必须一一对应。
+    datas=[(icon_path, 'assets'),
+           (os.path.join(base_dir, 'assets', 'donation-wechat.jpg'), 'assets'),
+           (os.path.join(base_dir, 'assets', 'donation-alipay.jpg'), 'assets'),
            (os.path.join(base_dir, 'assets', 'desk-arcade.png'), 'assets')],
     hiddenimports=[
         # app.pyw 把 --watchdog 分发到这个模块，辅助进程绝不能从冻结包里掉出去。

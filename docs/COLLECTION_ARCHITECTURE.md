@@ -20,8 +20,11 @@
 
 1. **启动器进程永不写桌面坐标**。它不创建 `LayoutSession`，只 `Popen` 一个玩法进程。
 2. **谁 `begin()` 谁 `restore()`**，且 `restore()` 成功之前不得销毁窗口。
-3. **上游署名不得删除**：`LICENSE`、`dib/config.py` 的 `AUTHOR/CREDIT/UPSTREAM_*`、
-   桌面水印、启动器页脚的 `上游 GitHub@liuxiaogang-com（MIT）`。
+3. **上游署名不得删除**：`LICENSE` 原样保留；`dib/config.py` 的 `AUTHOR` /
+   `UPSTREAM_URL` / `UPSTREAM_VERSION` 只承担「来源」语义，启动器页脚显示
+   `上游 LXG（MIT）`。**面向用户的作者入口**（`CREDIT` / `CREDIT_URL` /
+   `DOUYIN_*` / `REPOSITORY_URL`，出现在工具条、台面、结算卡与桌面水印上）
+   指向本产品的作者，不得出现上游作者的个人账号或 `go.liuxiaogang.com` 跳转域名。
 
 ---
 
@@ -48,7 +51,8 @@ desktop-icon-games/
 │   ├── desk-arcade.ico   # ★新增 合集品牌图标（代码生成，7 种尺寸，spec 引用）
 │   ├── desk-arcade.png   # ★新增 1024×1024 master 源图（tools/make_icon.py 产出）
 │   ├── desktop-icon-billiards.*     # 上游原图标，保留未删（回滚用）
-│   └── donation.jpg                 # 打赏图（功能保留）
+│   ├── donation-wechat.jpg           # 微信赞赏码（产品作者，480×480）
+│   └── donation-alipay.jpg           # 支付宝赞赏码（产品作者，480×480）
 │
 ├── docs/
 │   ├── COLLECTION_ARCHITECTURE.md   # ★本文
@@ -374,7 +378,7 @@ icacls dist\DeskArcade-0.1.0-win-x64.exe /setintegritylevel M
 | 压缩 | `upx=True` |
 | 排除 | `excludes=['win32ui']`（pywin32 的 MFC 助手，游戏不用） |
 | 隐藏导入 | `dib.watchdog`、`dib.launcher`、`dib.games`、`dib.games.base`、`dib.ui`、`dib.settings`、`comtypes.stream` |
-| 数据 | `assets/*.ico`、`assets/*.png`、`assets/donation.jpg` |
+| 数据 | `assets/*.ico`、`assets/*.png`、`assets/donation-wechat.jpg`、`assets/donation-alipay.jpg`（逐张列出，与 `config.DONATION_IMAGES` 一一对应） |
 | 构建元数据 | 环境变量 `DIG_VERSION`（`major.minor.patch`）、`DIG_VERSION_INFO_FILE`（绝对路径）；缺失即拒绝构建 |
 
 > 冻结后 `--game`、`--watchdog` 复用的是同一个 exe（`sys.executable`），所以
@@ -979,7 +983,7 @@ restore 的复核随即失败、抛 `PendingRecovery`，把真正的原因（关
 | 互斥体 | `Local\DeskArcade`（玩法）；`Local\DeskArcadeLauncher`（启动器，与玩法互不抢占） |
 | 共享守卫 | `Local\MusicRhythmNativeV2` **名字刻意不改** —— 与「桌面蹦迪」互斥，改了两者会同时接管图标层 |
 | 品牌图标 | `tools/make_icon.py` 代码绘制（深灰蓝圆角底 + 三白块、中间右倾 15°、两色），产出 `assets/desk-arcade.{png,ico}`；16×16 的倾斜限制见 5.8 |
-| 上游署名 | `LICENSE` 原样；`config.AUTHOR/CREDIT/UPSTREAM_URL/REPOSITORY_URL` 保留；桌面水印照旧；启动器页脚显示「上游 GitHub@liuxiaogang-com（MIT）」 |
+| 上游署名 | `LICENSE` 原样；`config.AUTHOR/UPSTREAM_URL/UPSTREAM_VERSION` 保留；启动器页脚显示「上游 LXG（MIT）」 |
 | 图标 | 仍用 `assets/desk-arcade.ico`（中性，不含台球元素风险可控）；**品牌图标由设计侧另出**，替换后跑 `python tools/make_icon.py` |
 
 ---

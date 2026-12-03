@@ -44,6 +44,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+# 赞赏码清单与运行时共用一份（``dib/config.py`` 的 ``DONATION_IMAGES``），
+# 否则「代码读 A、包里带 B」这种事只能靠人眼核对。config 只依赖标准库。
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from dib.config import DONATION_IMAGES  # noqa: E402 - 必须先加仓库根到 sys.path
+
 REPO = Path(__file__).resolve().parent
 VENV_DIR = REPO / '.venv'
 VENV_PY = VENV_DIR / 'Scripts' / 'python.exe'
@@ -160,6 +165,11 @@ def run_pyinstaller(version: str) -> Path:
     icon = ASSETS / 'desk-arcade.ico'
     if not icon.is_file():
         fail(f'图标资源缺失: {icon}')
+    # 赞赏码在 spec 里是逐张列出的：少一张 PyInstaller 会报一句英文路径错，
+    # 这里先给一句能直接执行的中文。
+    for filename, caption in DONATION_IMAGES:
+        if not (ASSETS / filename).is_file():
+            fail(f'赞赏码资源缺失（{caption}）: {ASSETS / filename}')
     if not SPEC.is_file():
         fail(f'spec 文件缺失: {SPEC}')
     DIST_DIR.mkdir(parents=True, exist_ok=True)

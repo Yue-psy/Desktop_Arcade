@@ -103,13 +103,15 @@ pwsh -File build.ps1
 
 ## 打赏
 
-如果你喜欢这个项目，可以用微信扫码赞赏。感谢支持！
+如果你喜欢这个项目，可以扫码赞赏。感谢支持！
 
 赞赏是对这个项目的自愿支持，不包含额外功能或专属技术支持。
 
-<img src="assets/donation.jpg" alt="微信赞赏码" width="240">
+| 微信 | 支付宝 |
+| --- | --- |
+| <img src="assets/donation-wechat.jpg" alt="微信赞赏码" width="200"> | <img src="assets/donation-alipay.jpg" alt="支付宝赞赏码" width="200"> |
 
-[打开赞赏图片](assets/donation.jpg)
+[打开微信赞赏码](assets/donation-wechat.jpg) · [打开支付宝赞赏码](assets/donation-alipay.jpg)
 
 ## 许可证
 

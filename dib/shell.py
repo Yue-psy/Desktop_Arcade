@@ -17,6 +17,14 @@ from pathlib import Path
 # FWF_AUTOARRANGE | FWF_SNAPTOGRID: the two view flags that snap icons to a grid.
 ARRANGE_MASK = 0x1 | 0x4
 
+# LVM_GETITEMSPACING: 返回打包在 DWORD 里的格子间距（LOWORD=cx, HIWORD=cy）。
+# wParam=0 取「大图标」视图 —— 桌面用的就是这一档。
+LVM_GETITEMSPACING = 0x1033
+LVSIL_LARGE = 0
+# 桌面图标 ListView 的两种宿主容器：Windows 10/11 上它挂在 WorkerW 里，
+# 老系统/某些主题下则直接挂 Progman。
+DESKTOP_CONTAINERS = ('Progman', 'WorkerW')
+
 
 def _find_desktop(lookup):
     """Explorer may not have registered its desktop view yet during startup."""
@@ -319,6 +327,78 @@ class ShellDesktop:
         self._invoke(
             self.ct_view, 24, [ctypes.c_uint32, ctypes.c_uint32], mask, value
         )
+
+    def _listview_handle(self):
+        """桌面图标 ListView 的窗口句柄；找不到返回 ``0``。
+
+        桌面图标**不在** ``Progman`` 的直接子窗口里：Win10/11 上它是
+        ``WorkerW`` → ``SHELLDLL_DefView`` → ``SysListView32`` 这条链，
+        挂在哪一层取决于系统版本、有没有开壁纸幻灯片。所以两种容器都扫，
+        并且只认 Shell 进程自己的窗口（Explorer 的文件夹视图也有
+        ``SHELLDLL_DefView``，不能拿它当桌面）。
+        """
+        import win32gui
+        import win32process
+        from . import diag
+
+        try:
+            shell_pid = win32process.GetWindowThreadProcessId(self.hwnd)[1]
+        except win32gui.error:
+            return 0
+        found = []
+
+        def visit(hwnd, _):
+            if win32gui.GetClassName(hwnd) == 'SHELLDLL_DefView':
+                child = 0
+                while True:
+                    child = win32gui.FindWindowEx(hwnd, child, 'SysListView32', None)
+                    if not child:
+                        break
+                    found.append(child)
+            return True
+
+        def top(hwnd, _):
+            if (win32gui.GetClassName(hwnd) in DESKTOP_CONTAINERS
+                    and win32process.GetWindowThreadProcessId(hwnd)[1] == shell_pid):
+                win32gui.EnumChildWindows(hwnd, visit, None)
+            return True
+
+        try:
+            win32gui.EnumWindows(top, None)
+        except win32gui.error as error:
+            diag.log(f'icon_spacing: 枚举桌面窗口失败：{error}')
+            return 0
+        return found[0] if found else 0
+
+    def icon_spacing(self):
+        """Explorer 当前「大图标」视图的整格间距 ``(cx, cy)``；读不到返回 ``None``。
+
+        为什么需要它：快照里的图标坐标只有在**至少 3 个不同取值**时才能反推出
+        间距（见 ``games/fishing/layout._pitch``）。桌面只有一列图标、或只有 1-2 个
+        图标时反推不出来，而写死的 ``76 × 100`` 在 150% 缩放的桌面上（约 ``114 × 150``）
+        会让 100px 的行距装不下「图标 + 两行名字」（89px）而叠字。
+        ``LVM_GETITEMSPACING`` 与那些坐标同源（同一个 ListView、同一套 DPI），
+        是那个回退值最可靠的来源。
+
+        只用文档化的 ListView 消息读取数值：不注入 Explorer、不改任何状态，
+        读失败时调用方继续用它自己的默认值。
+        """
+        import win32gui
+
+        from . import diag
+
+        listview = self._listview_handle()
+        if not listview:
+            return None
+        try:
+            packed = int(win32gui.SendMessage(listview, LVM_GETITEMSPACING, LVSIL_LARGE, 0))
+        except Exception as error:  # noqa: BLE001 - 读不到就是读不到，不影响游戏
+            diag.log(f'icon_spacing: LVM_GETITEMSPACING 失败：{error}')
+            return None
+        cell_x, cell_y = packed & 0xFFFF, (packed >> 16) & 0xFFFF
+        if cell_x <= 0 or cell_y <= 0:
+            return None
+        return (cell_x, cell_y)
 
     def get_geometry(self):
         """Return the virtual screen rectangle plus monitor count."""

@@ -508,6 +508,36 @@ class GridSpacingRedLineTests(unittest.TestCase):
         two_icons = [{'id': 'a', 'x': 10, 'y': 10}, {'id': 'b', 'x': 90, 'y': 110}]
         self.assertEqual(layout.measure(two_icons), (layout.CELL_X, layout.CELL_Y))
 
+    def test_the_fallback_is_the_explorer_spacing_not_the_hardcoded_100(self):
+        """150% DPI：Explorer 的格子约 114×150，回退不能退回 76×100。
+
+        只有 1 列 4 个图标时 x 一个差都算不出来（``_pitch`` 要求 3 个不同取值），
+        过去的实现在这里拿到 100px 的行距 —— 而「图标 + 两行名字」要 89px，
+        在 150% 桌面上两行标签就会叠在一起。
+        """
+        column = [{'id': f'f{index}', 'x': 14, 'y': index * 150} for index in range(4)]
+        self.assertEqual(layout.measure(column, fallback=(114, 150)), (114, 150))
+        self.assertNotIn(layout.CELL_Y, layout.measure(column, fallback=(114, 150)))
+        # 1-2 个图标时 x/y 都量不出来，两个维度都必须用传进来的回退值。
+        two_icons = [{'id': 'a', 'x': 10, 'y': 10}, {'id': 'b', 'x': 124, 'y': 160}]
+        self.assertEqual(layout.measure(two_icons, fallback=(114, 150)), (114, 150))
+        # 量得出来的时候仍然以实测为准，回退不参与。
+        self.assertEqual(layout.measure(make_items(48), fallback=(114, 150)), (76, 100))
+
+    def test_a_150_percent_desktop_keeps_two_line_labels_clear_of_the_next_row(self):
+        """150% DPI 的净空：150 的行距里给 89px 的内容留出 61px。"""
+        self.assertEqual(layout.reserved_row_gap(150), 150 - 89)
+        self.assertGreater(layout.reserved_row_gap(150), layout.reserved_row_gap(layout.CELL_Y))
+        band = layout.plan_band((0, 0, 1920, 1044), 48, cell_x=114, cell_y=150)
+        self.assertEqual((band.cell_x, band.cell_y), (114, 150))
+        placed, overflow = layout.assign(make_items(48), band)
+        self.assertEqual(overflow, [])
+        rows = sorted({y for _x, y in placed.values()})
+        self.assertGreaterEqual(len(rows), 2)
+        for upper, lower in zip(rows, rows[1:]):
+            self.assertLess(self.label_bottom(upper), lower,
+                            '上一行的名字压进了下一行的图标')
+
     def test_a_scaled_desktop_also_gets_a_big_enough_band(self):
         cell_x, cell_y = 95, 125
         band = layout.plan_band((0, 0, 1920, 1032), 48, cell_x=cell_x, cell_y=cell_y)

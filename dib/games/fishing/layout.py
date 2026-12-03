@@ -12,7 +12,9 @@ C 方案的前提是图标会被真的搬进底部水带里当鱼，所以这个
 
 **格子尺寸是从真实桌面实测的，不是写死的常量**：``measure()`` 拿快照里所有图标的
 x/y 去重、取相邻差的众数，就是 Explorer 当前的列距/行距。这样 125%/150%/200%
-缩放、用户用 Ctrl+滚轮改过图标大小，都不需要维护 DPI 表。
+缩放、用户用 Ctrl+滚轮改过图标大小，都不需要维护 DPI 表。**量不出来时**的
+``fallback`` 由调用方传 Explorer 实测的 ``LVM_GETITEMSPACING``（见
+``ShellDesktop.icon_spacing()``）；默认值 ``76 × 100`` 只是本机实测的兜底。
 实测依据（本机 1920×1080 / 100% DPI / 48px「中等图标」）：
 ``items()`` 的 x 取值相邻差全是 76、y 相邻差全是 100；``LVM_GETITEMSPACING``
 也返回 ``76 × 100``，两者一致，所以默认回退值就用这两个数。
@@ -106,6 +108,12 @@ def measure(items, fallback=(CELL_X, CELL_Y)):
     为什么要实测而不是写死：图标尺寸/DPI 都会变（Ctrl+滚轮、125%/150% 缩放），
     写死的常量在那些机器上不是压字就是浪费空间。实测成本几乎为零 —— 数据
     本来就在 ``begin()`` 的快照里。
+
+    ``fallback`` 只在快照量不出来时用（桌面只有一列/一行图标，或只有 1-2 个图标，
+    见 :func:`_pitch`）。**调用方应该把 Explorer 实测的间距传进来**
+    （``ShellDesktop.icon_spacing()``，见 ``fishing/overlay.fallback_spacing``），
+    默认的 ``76 × 100`` 只是本机 100% DPI 的实测值：150% 缩放的桌面上格子约
+    ``114 × 150``，100px 的行距连「图标 + 两行名字」（89px）都装不下。
     """
     cell_x = _pitch([item['x'] for item in items or ()])
     cell_y = _pitch([item['y'] for item in items or ()])

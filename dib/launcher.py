@@ -71,7 +71,9 @@ class Launcher:
 
         footer = tk.Frame(self.root, bg=BG, padx=24, pady=12)
         footer.pack(fill='x')
-        tk.Label(footer, text=f'v{config.VERSION}  ·  上游 {config.CREDIT}（MIT）',
+        # 页脚只标注**上游来源**（MIT 义务）：作者入口已经换成产品作者，
+        # 把 CREDIT 放在「上游」后面会指错人，所以这里用 AUTHOR。
+        tk.Label(footer, text=f'v{config.VERSION}  ·  上游 {config.AUTHOR}（MIT）',
                  font=(FONT, 8), fg=DISABLED, bg=BG).pack(side='left')
         tk.Label(footer, text='纯本地运行，不联网', font=(FONT, 8),
                  fg=DISABLED, bg=BG).pack(side='left', padx=(12, 0))

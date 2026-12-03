@@ -77,12 +77,30 @@ def _shift_band(band, origin):
                               band.rows, band.columns, band.cell_x, band.cell_y)
 
 
+def fallback_spacing(desktop):
+    """快照里量不出格子间距时的回退值：**先问 Explorer**，再退回写死的常量。
+
+    为什么不能一直用 ``76 × 100``：那是本机 100% DPI 的实测值。150% 缩放的桌面上
+    Explorer 的格子约 ``114 × 150``，而我们需要的垂直占高（图标框 52 + 间隔 1 +
+    两行名字 36 = 89px）在 100px 的行距里只余 11px —— 别人的桌面上就会把上一行
+    的文件名压进下一行的图标里。``ShellDesktop.icon_spacing()`` 读的是同一个
+    ListView 的格子间距，与 DPI/图标大小天然一致。
+    """
+    try:
+        spacing = desktop.icon_spacing()
+    except Exception as exc:  # noqa: BLE001 - 读不到就用默认值，不该拦住开局
+        diag.log(f'fishing: 读取桌面格子间距失败，用默认值：{exc}')
+        spacing = None
+    return spacing or (layout_module.CELL_X, layout_module.CELL_Y)
+
+
 def plan_water(desktop, items):
     """在主屏底部规划水带；返回 ``(band, degraded_reason)``。
 
-    格子间距来自 ``layout.measure(items)`` —— 用快照里图标坐标的相邻差**实测**
-    Explorer 当前的行距/列距，而不是写死。原因见 :mod:`layout` 的模块说明：
-    行距一旦小于「图标 + 名字」的高度，上一行的文件名就会压进下一行的图标里。
+    格子间距优先从 ``items`` 实测（``layout.measure``），量不出来时用
+    :func:`fallback_spacing` 问 Explorer，**而不是直接退回本机的 76×100**。
+    原因见 :mod:`layout` 的模块说明：行距一旦小于「图标 + 名字」的高度，
+    上一行的文件名就会压进下一行的图标里。
 
     ``degraded_reason`` 非空 = 这一局必须降级成影子模式（图标一个都不动）：
 
@@ -92,12 +110,12 @@ def plan_water(desktop, items):
       抛 ``ArrangeLocked`` 后调用方传 ``degraded=True`` 进来 —— 这个函数不读 flags，
       因为它要在 ``begin()`` 之前跑，那时读到的排列状态还没有意义；
 
-    ``desktop`` 只用来取坐标上下文的一致来源，本函数自己读显示器布局。
+    ``desktop`` 除了取坐标上下文的一致来源，还用来读 Explorer 的格子间距。
     """
     primary = next((monitor for monitor in monitors() if monitor[4]), None)
     if primary is None:
         raise RuntimeError('没有找到主显示器，钓鱼只在主屏展开水带。')
-    cell_x, cell_y = layout_module.measure(items)
+    cell_x, cell_y = layout_module.measure(items, fallback=fallback_spacing(desktop))
     band = layout_module.plan_band(primary[2], len(items), cell_x=cell_x, cell_y=cell_y)
     if band is not None:
         return band, ''

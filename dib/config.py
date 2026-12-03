@@ -4,13 +4,15 @@
 
 * 产品身份从「桌面图标台球」升级为「桌面游乐场」，台球成为 7 款玩法之一；
 * 全球排名与自动更新的服务端地址、开关常量已全部摘除，程序不再发起任何网络请求；
-* 上游作者 LXG 的版权与署名（``AUTHOR`` / ``CREDIT`` / ``UPSTREAM_*``）按 MIT 义务保留，
-  ``overlay.py`` 桌面上的淡淡水印仍在使用它们。
+* 上游作者 LXG 的版权与署名（``AUTHOR`` / ``UPSTREAM_*``）按 MIT 义务保留，
+  ``LICENSE`` 与启动器页脚都用它；
+* **面向用户的作者入口**（``CREDIT`` / ``DOUYIN_*`` / ``REPOSITORY_URL``）指向本产品
+  的作者，不再出现上游作者的个人账号或跳转域名。
 """
 from __future__ import annotations
 
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import quote
 
 from . import __version__
 
@@ -26,16 +28,22 @@ PRODUCT_NAME_EN = 'DeskArcade'
 INTERNAL_NAME = 'DeskArcade'
 
 # ---- 上游署名（MIT 义务，不得删除）-----------------------------------------
+# 只保留「来源」语义：LICENSE、启动器页脚的「上游」标注与版本元数据用它。
 AUTHOR = 'LXG'
-# 展示在版本号旁、结算窗与桌面水印上，让截图与录屏保留来源。
-CREDIT = 'GitHub@liuxiaogang-com'
-CREDIT_URL = 'https://github.com/liuxiaogang-com'
 UPSTREAM_URL = 'https://github.com/liuxiaogang-com/desktop-icon-billiards'
-# overlay.py 桌面淡淡的署名水印仍在使用这个符号（保持与上游同名，减少改动）。
-REPOSITORY_URL = UPSTREAM_URL
 UPSTREAM_VERSION = '0.2.4'
-DOUYIN_CREDIT = '作者抖音 @LLLLLLLLLL'
-DOUYIN_URL = 'https://go.liuxiaogang.com/douyin?' + urlencode({'app': INTERNAL_NAME, 'version': VERSION})
+
+# ---- 作者入口（本产品的作者，玩家看到的就是这几个）---------------------------
+# 抖音号没有稳定的公开主页地址，用抖音站内搜索页当入口（不要再用上游的
+# go.liuxiaogang.com 跳转域名 —— 那是别人的统计入口）。
+CREATOR = 'Soul_Yield'
+# 展示在版本号旁、结算窗与桌面水印上，让截图与录屏保留来源。
+CREDIT = 'GitHub@Yue-psy'
+CREDIT_URL = 'https://github.com/Yue-psy'
+# 台面右下角的 GitHub 标记点它。仓库还没建，先指向作者主页。
+REPOSITORY_URL = 'https://github.com/Yue-psy'
+DOUYIN_CREDIT = '作者抖音 @Soul_Yield'
+DOUYIN_URL = 'https://www.douyin.com/search/' + quote(CREATOR)
 # 结算/关于窗下方显示的署名行。
 SITE_TEXT = DOUYIN_CREDIT
 WINDOW_TITLE = f'{PRODUCT_NAME} {VERSION}'
@@ -43,6 +51,12 @@ WINDOW_TITLE = f'{PRODUCT_NAME} {VERSION}'
 BASE = Path(__file__).resolve().parent.parent
 ASSETS = BASE / 'assets'
 ICON_PATH = ASSETS / 'desk-arcade.ico'
+# 赞赏码清单（文件名, 图片下方的小标题）。只有产品所有者本人的收款码，
+# 上游作者的那张 ``donation.jpg`` 已删除，**不要**再往这里加别人的码。
+DONATION_IMAGES = (
+    ('donation-wechat.jpg', '微信'),
+    ('donation-alipay.jpg', '支付宝'),
+)
 
 # 单实例守卫。DESKTOP_GUARD 是与「桌面蹦迪」共享的互斥体，名字不能改，
 # 否则两个程序会同时接管桌面图标层。

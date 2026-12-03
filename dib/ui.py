@@ -27,7 +27,7 @@ from .display import dpi_context
 from .hotkeys import Hotkeys
 from .instance import acquire_instance, claim_instance_mutex, publish_version
 from .overlay import BilliardsOverlay
-from .panel import MainPanel, ResultDialog, average_seconds, format_duration
+from .panel import BG, FONT, MUTED, MainPanel, ResultDialog, average_seconds, format_duration
 from .paths import runtime_directory
 from .runner import BilliardsRunner
 from .settings import JSONSettings, data_directory
@@ -36,6 +36,8 @@ from .white_ball import WhiteBallDialog, read_texture
 
 
 _last_log = {}
+# 赞赏码单张的最大边长：两张并排 + 内边距 ≈ 630px，1366 宽的屏也放得下。
+DONATION_SIZE = 280
 
 
 def _write_log(name, text):
@@ -162,29 +164,54 @@ class DesktopBilliardsApp:
             self.settings.update(bar_x=self.root.winfo_x(), bar_y=self.root.winfo_y())
 
     def show_donation(self):
+        """并排显示微信 / 支付宝两张赞赏码：哪张读不出来就跳过哪张。
+
+        两张图是**产品所有者**自己的收款码，曾经随包发布的上游作者那张
+        （``donation.jpg``）已经删除，不要再回退到它。单张缺图只是少一个入口，
+        不该把整个窗口或整局游戏带崩；两张都没有才提示。
+        """
         if self.donation is not None and self.donation.winfo_exists():
             self.donation.lift()
             return
-        try:
-            with Image.open(config.ASSETS / 'donation.jpg') as source:
-                image = source.convert('RGB')
-            image.thumbnail((340, 340), Image.Resampling.LANCZOS)
-        except OSError:
+        loaded = []
+        for filename, caption in config.DONATION_IMAGES:
+            try:
+                with Image.open(config.ASSETS / filename) as source:
+                    image = source.convert('RGB')
+                image.thumbnail((DONATION_SIZE, DONATION_SIZE), Image.Resampling.LANCZOS)
+            except (OSError, ValueError, Image.DecompressionBombError):
+                _write_log('donation.log', f'{filename}\n{traceback.format_exc()}')
+                continue
+            loaded.append((caption, image))
+        if not loaded:
             messagebox.showwarning('打赏', '暂时无法打开赞赏图片。', parent=self.root)
             return
         self.donation = dialog = tk.Toplevel(self.root)
         dialog.title('打赏')
         dialog.transient(self.root)
         dialog.resizable(False, False)
+        dialog.configure(bg=BG)
         body = ttk.Frame(dialog, padding=14, style='Panel.TFrame')
         body.pack()
-        ttk.Label(body, text='微信扫码赞赏，感谢支持！', style='Table.TLabel').pack(pady=(0, 10))
-        photo = ImageTk.PhotoImage(image, master=dialog)
-        label = ttk.Label(body, image=photo)
-        label.image = photo
-        label.pack()
+        # 文案不再写「微信扫码」：现在两种支付方式并排，只扫其中一张的人会觉得被排除。
+        ttk.Label(body, text='扫码赞赏，感谢支持！', style='Table.TLabel').pack(pady=(0, 10))
+        row = ttk.Frame(body, style='Panel.TFrame')
+        row.pack()
+        for column, (caption, image) in enumerate(loaded):
+            cell = tk.Frame(row, bg=BG)
+            cell.grid(row=0, column=column, padx=(0 if column == 0 else 16, 0))
+            photo = ImageTk.PhotoImage(image, master=dialog)
+            label = tk.Label(cell, image=photo, bg=BG, bd=0, highlightthickness=0)
+            # 必须持有引用：PhotoImage 被回收，图片就变成一块空白。
+            label.image = photo
+            label.pack()
+            tk.Label(cell, text=caption, font=(FONT, 9), fg=MUTED, bg=BG).pack(pady=(6, 0))
+        if len(loaded) < len(config.DONATION_IMAGES):
+            # 明确说出「少了一张」，而不是让玩家以为我们只支持一种支付方式。
+            ttk.Label(body, text='另一种赞赏码暂时无法显示。', style='Table.TLabel',
+                      wraplength=DONATION_SIZE * 2, justify='center').pack(pady=(10, 0))
         ttk.Label(body, text='赞赏是对这个项目的自愿支持，不包含额外功能或专属技术支持。',
-                  style='Table.TLabel', wraplength=340, justify='center').pack(pady=(10, 0))
+                  style='Table.TLabel', wraplength=DONATION_SIZE * 2, justify='center').pack(pady=(10, 0))
         ttk.Button(body, text='关闭', command=dialog.destroy, style='Table.TButton').pack(pady=(10, 0))
         dialog.bind('<Escape>', lambda event: dialog.destroy())
 
