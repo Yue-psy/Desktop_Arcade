@@ -1,118 +1,81 @@
-# 桌面图标台球 · Desktop Icon Billiards
+# 桌面游乐场 · DeskArcade
 
-> **本仓库是「桌面游乐场」的合集化分支（fork）。**
-> 底座来自上游「桌面图标台球」v0.2.4（MIT，作者 **LXG**，仓库
-> [liuxiaogang-com/desktop-icon-billiards](https://github.com/liuxiaogang-com/desktop-icon-billiards)），
-> 我们把它扩展成「启动器 + 7 款桌面图标小游戏」的合集，并摘除了全球排名、排行榜、
-> 自动更新与分享成绩卡（纯本地运行、零网络请求）。
->
-> 架构、目录结构、玩法注册机制、构建与环境说明见
-> [docs/COLLECTION_ARCHITECTURE.md](docs/COLLECTION_ARCHITECTURE.md)。
->
-> 下面「下载 / 玩法 / 全球排名」等段落仍是**上游原稿**：其中排名、排行榜、检查更新
-> 相关功能在本分支已删除，文案待重写；台球玩法与还原逻辑保持上游行为不变。
+**把 Windows 桌面图标当成小游戏棋子的合集。** 一个单文件 exe，一个卡片墙，几款玩法都由你的真实桌面图标来玩——退出的那一刻，所有图标逐字回到原位。
 
-**把 Windows 桌面图标摆成一局台球。** 在桌面上移动鼠标瞄准，按住左键蓄力，松手击球。图标保留自己的缩略图，会滚动、碰撞和入袋。退出后，桌面恢复原样。
+Windows 10 / 11 x64 · 单文件 EXE · 纯本地运行、零网络请求 · MIT
 
-Windows 10 / 11 x64 · 单文件 EXE · MIT
+![台球：桌面图标排成球阵，白球瞄准，虚线显示反弹路线](docs/images/v0.2-billiards.jpg)
 
-![实机画面：桌面图标排成球阵，白球瞄准库边，虚线显示反弹路线](docs/images/desktop-gameplay.jpg)
+![钓鱼：图标沉入屏幕底部的水池，甩杆把它们一条条钓出来](docs/images/v0.2-fishing.jpg)
 
-## 下载
+## 现在有什么
 
-Windows 版 v0.2.4 为单文件 EXE。[GitHub 下载](https://github.com/liuxiaogang-com/desktop-icon-billiards/releases/download/v0.2.4/DesktopIconBilliards-0.2.4-win-x64.exe) · [CNB 国内镜像](https://cnb.cool/liuxiaogang/desktop-icon-billiards/-/releases/download/v0.2.4/DesktopIconBilliards-0.2.4-win-x64.exe)
+v0.2.0 收录两款玩法：
 
-`desktop-icon-billiards` 的源码和发布附件在两个平台同步。[GitHub 仓库](https://github.com/liuxiaogang-com/desktop-icon-billiards) · [CNB 国内镜像仓库](https://cnb.cool/liuxiaogang/desktop-icon-billiards)
+- **台球** — 桌面图标取 45 颗排成球阵。移动鼠标瞄准，按住左键蓄力，松手击球；图标会滚动、碰撞、入袋。
+- **钓鱼** — 全部图标先沉进屏幕底部的水池排成网格，甩杆下钩、等鱼咬钩、拉上来。钓中的图标闪一下再飞回原位，中途还会脱杆。
 
-官网入口为 [桌面图标台球](https://go.liuxiaogang.com/zmtq)。
+计划中的还有保龄球、跷跷板、多米诺、贪吃蛇、河内塔，排在 v0.3。
 
-## 玩法
+## 下载与运行
 
-1. 启动后等桌面图标摆好。移动鼠标选择白球的出球方向，**按住左键蓄力，松手击球**。按下的位置旁会显示「力度」进度条；力度在 0%～100% 之间往返循环，1.5 秒升满、1.5 秒降回零；进度条显示百分比和升降方向，松手按当前力度击球，轻点可小幅推球。
-2. 用「**辅助线 · 开 / 关**」切换瞄准辅助。白线标记首次碰撞前的路线，蓝线表示白球碰球或碰库后的方向，绿线表示被撞图标的方向。待击球时即可查看方向，路线不随蓄力值变化，画到下一次碰撞或洞口；辅助线不代表实际滚动距离，能否到达仍取决于击球力度。辅助线带有描边，并会根据壁纸明暗自动换成深色或浅色，浅色壁纸上也看得清。路线上还会淡淡地画出碰撞圈：白球接触瞬间的位置，以及被撞图标的碰撞范围（比图标本身略大，这就是实际判定碰撞的圆）；图标被撞到时也会闪现一圈。
-3. 主窗口显示本局用时、进球数和剩余图标数。白球入袋时会尝试自动摆回，如果没有合适的位置，可以点击台面空处摆球。白球入袋不计入进球数。
-4. 清台后查看总用时和图标总数。点击「**重新开始**」重置本局，也可以在中途重开。
-5. 点击「退出」、按 `Esc` 或使用全局快捷键 `Ctrl+Alt+X`，恢复桌面。
+到 [Releases](https://github.com/Yue-psy/desktop-arcade/releases) 下载 `DeskArcade-0.2.0-win-x64.exe`，双击即可，不需要安装 Python 或任何运行库。
 
-### 计时与全球排名
+| 操作 | 说明 |
+|---|---|
+| 选玩法 | 双击 exe 先出卡片墙，点卡片进入 |
+| 退出当前玩法 | `Esc`，或工具栏上的「退出」 |
+| 退出并还原桌面 | `Ctrl+Alt+X` |
+| 老板键 | `Ctrl+Alt+H` 隐藏/显示，再按一次继续 |
+| 钓鱼：临时还桌面 | `Tab` —— 图标瞬间回原位、计时暂停，再按一次回到水里 |
 
-- 用时从**第一杆击出**算起，到最后一颗图标入袋为止，精确到毫秒。开球前的瞄准不计时。清台后会显示「本局平均 X 秒/颗」，也就是总用时除以图标总数。
-- 球数固定在 **15～45 颗**。桌面图标少于 15 个时，复制现有图标补足到 15 颗；多于 45 个时只取其中 45 个，优先快捷方式和程序，其次是文件，文件夹排在最后，同类按桌面顺序取。主窗口会显示「桌面 N 个图标，复制补到 / 取其中 X 颗」。补球和落选的图标都只在游戏画面里生效，不会改动桌面，退出后照常恢复。
-- 「全球排名」**默认关闭**。第一次启动会弹出一次询问，选「是」才开启，选「否」不会上传任何东西；之后可随时用主窗口的「排名」按钮开关。开启后，每局清台时提交一次成绩，用平均每颗用时排名。
-- 开启排名需要联网，没有网络或服务不可用时游戏不受影响，只是这一局不计入排名。
-- 每局清台后会弹出**成绩卡片**：游戏名与图标、段位（传奇球王、桌面球王、大师、高手、熟手、新秀）、全球名次和超过的玩家比例、用时、平均每颗用时、图标数、击球数和个人最佳，底部带有作者标记。点「保存图片」会存成 1080×1350 的 PNG（在「图片」文件夹的 `DesktopIconBilliards` 里），点「复制图片」可直接粘贴到微信、QQ 或帖子里。点击顶部「排行榜」或成绩窗口「查看排行榜」可查看全球前 50 条个人最佳成绩，自己的名次高亮并固定显示在底部。卡片只含成绩，不会出现你的桌面图标和文件名；没开启排名时卡片以平均每颗用时为主，并提示开启排名。
+## 它到底动了桌面上的什么
 
-![成绩卡片示例：大师段位，全球第 1,204 名，超过 87% 的玩家](docs/images/result-card.png)
+这是这个项目最需要说清楚的一件事：
 
-### 白球外观
+- **只挪图标位置，不碰文件内容。** 不读写你的文件、不改注册表、不联网。
+- **开局前存快照。** 每次启动会把当前所有图标的坐标和视图设置（自动排列、网格对齐）写进 `%TEMP%\DeskArcade\layout.json`。
+- **退出必还原。** 正常退出会按快照逐个搬回原坐标、恢复视图设置，然后逐项复核；万一没对上，它会拒绝退出并提示，不会把桌面留在半路。
+- **被强杀也能救。** 每次启动同时拉起一个看门狗子进程，主进程被 `taskkill` 掉之后，它负责把图标搬回去。
+- **台球不搬图标。** 它把桌面图标层临时藏起来、自己绘制台面和球，退出再显示回来——所以台球的「还原」是「从来没动过」。
+- 多显示器、改分辨率会拒绝启动或拒绝退出，宁可不开也不会把你的桌面搞乱。
 
-点击工具栏「白球外观」，选择 JPG、PNG 或 WebP 图片，拖动和缩放调整圆形裁切后点击「使用图片」。图片只保存在本机，下次启动自动加载，也可恢复默认白球；不改变球的大小、碰撞和力度。
+## 已知限制
 
-### 窗口与隐藏
+- **钓鱼时图标的移动是约 2.5Hz 一跳一跳的**，不是 60fps 顺滑滑动。原因：Explorer 对桌面图标坐标的连写会延迟重绘，实测写到 250ms 一次以内屏幕就不跟手了，所以坐标写入被限到 0.4s 一次。水面、钩子、浮标和 HUD 仍是 30fps。
+- **水池最多 3 行**（1920 宽下容量 75 个图标）。超出的图标留在原地不动、不参与钓鱼，退出照常还原。
+- 图标格子间距优先从你当前桌面的实际坐标实测，其次问 Explorer 要 `LVM_GETITEMSPACING`，都读不到才退回 100% DPI 下的 `76×100`。
+- 高 DPI 缩放、多显示器、第三方桌面整理工具都没有做过完整验收，遇到问题请开 issue 并附上 `%TEMP%\DeskArcade\diag.log`。
 
-- 球台固定为 **2:1**，在主屏可用区域内居中适配，不会因宽屏、竖屏或任务栏位置而拉伸。多屏下只在主屏开局，桌面绘制与鼠标使用物理像素坐标。
-- 锁屏、安全桌面或会话切换导致鼠标位置暂时无法读取时，本局暂停、取消未完成的蓄力，恢复后重新按下即可击球；暂停期间不计时。
-- 主窗口采用**无标题栏的两行工具栏**：上排放功能与作者入口，下排显示用时、进球和剩余数量，以及重新开始和退出，无折叠菜单。拖动左侧手柄或数据区域移动横条，位置会自动保存；点击「退出」恢复桌面。
-- **0.1.4 暂时停用隐藏功能**：不显示隐藏按钮，`Ctrl+Alt+H` 不注册。需要离开时请点击「退出」或按 `Ctrl+Alt+X` 恢复桌面。
-- **台面**开启时显示圆形洞口；关闭时进入隐藏台面模式，洞口改为当前电脑原生回收站图标。每次开启都会弹窗提示操作：工具条移开鼠标 1 秒后收起，原位置保留小眼睛，鼠标移上去即可恢复；按住 Shift 临时显示半透明球杆和辅助线，松开隐藏，蓄力时显示半透明力度条。点击工具条的台面开关恢复普通模式，Ctrl+Alt+X 退出。
-- 图标入袋时会滑进球袋、旋转缩小并淡出，同时泛起一圈涟漪。
-- 顶部工具条提供作者入口，最右侧为退出按钮；台面右下角的 GitHub 标记可点击打开项目仓库。成绩图片底部保留来源信息，转发时请保留。
-- 遇到无法击球、多显示器错位等问题，请把 `%TEMP%\DesktopIconBilliards` 下的 `diag.log` 和 `error.log` 一并反馈。
+## 从源码跑
 
-![清台结算窗口：总用时 06:12，图标总数 35](docs/images/round-summary.jpg)
-
-## 从源码运行
-
-需要 Windows 10 / 11 x64、Explorer 桌面和 Python 3.11+（含 Tk）。下面用 [uv](https://docs.astral.sh/uv/) 安装 Python 3.12 和运行依赖。
-
-```powershell
-uv venv --managed-python --python 3.12 .venv
-uv pip install --python .\.venv\Scripts\python.exe -r requirements.txt
-.\run.cmd
+```bash
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\python app.pyw          # 卡片墙
+.venv\Scripts\python app.pyw --game fishing
 ```
 
-环境准备好后，也可以双击 `run.cmd`。如果双击后没有窗口，从 PowerShell 运行 `.\.venv\Scripts\python.exe -X utf8 app.pyw` 查看错误。若访问 Explorer 时遇到「拒绝访问」，请在当前登录用户的普通桌面会话运行。使用 Microsoft Store 版 Python 创建过虚拟环境时，可移走旧的 `.venv` 后按上面的命令重建。
+打包（PyInstaller onefile，产物在 `dist/`）：
 
-## 构建与测试
-
-打包需要 PowerShell 7 和 uv。
-
-```powershell
-pwsh -File build.ps1
+```bash
+.venv\Scripts\python build.py --skip-deps
 ```
 
-产物位于 `dist/DesktopIconBilliards-<version>-win-x64.exe`，可以直接运行。脚本会输出大小和 SHA-256，版本号取自 `dib/__init__.py`。已安装构建依赖时，可加 `-SkipDeps`。
+自检与冒烟：
 
-脚本会将发布 EXE 的 Windows 完整性标签设为普通用户的 Medium，避免继承工作目录的 Low 标签后无法创建解压临时目录（`Could not create temporary directory!`）。这一步只修改产物标签，不修改项目目录或系统临时目录的权限。
-
-```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -t . -v
+```bash
+.venv\Scripts\python app.pyw --selftest          # 只验证 import 图
+dist\DeskArcade-0.2.0-win-x64.exe --smoketest    # 真做一次桌面 COM 调用
 ```
 
-- [更新源格式和发布步骤](docs/UPDATE.md)
-- [示例更新清单](update.example.json)
-- 图标原图位于 `assets/desk-arcade.png`。修改后运行 `.\.venv\Scripts\python.exe tools\make_icon.py`，生成七种尺寸的 Windows ICO。
+架构、目录结构、玩法注册机制见 [docs/COLLECTION_ARCHITECTURE.md](docs/COLLECTION_ARCHITECTURE.md)；v0.2.0 的实测验收数据见 [docs/v0.2-acceptance.md](docs/v0.2-acceptance.md)。
 
-## 桌面与隐私
+## 来源与许可
 
-游戏通过 Windows Shell 读取桌面图标的缩略图和布局，用独立的桌面图层绘制游戏画面。台面内的高斯模糊来自本地壁纸文件。游戏不截取桌面画面，也不采集音频。
+MIT。底座来自 [liuxiaogang-com/desktop-icon-billiards](https://github.com/liuxiaogang-com/desktop-icon-billiards)（「桌面图标台球」v0.2.4，作者 **LXG**），本仓库把它扩展成「启动器 + 多玩法」的合集，并摘除了上游的全球排名、排行榜、自动更新与成绩分享卡——所以现在是纯本地、零网络请求。
 
-程序启动时会检查更新，也可手动检查；更新请求携带程序名、当前版本和检查来源。只有主动开启「全球排名」后，游戏才会上传成绩数据：每局的用时、图标数量、击球次数，以及一个匿名设备标识（由本机系统 ID 加盐哈希得到，无法还原）。不会上传图标名称、桌面截图或文件信息。设备凭据保存在 `%APPDATA%\DesktopIconBilliards\rank.json`。排名服务的地址由 `dib/config.py` 中的 `DEFAULT_RANK_URL` 指定，开发时可用环境变量 `DIB_RANK_URL` 覆盖；排名服务端在 [desktop-icon-billiards-server](https://cnb.cool/liuxiaogang/desktop-icon-billiards-server)。
+上游版权声明保留在 [LICENSE](LICENSE) 与 exe 的版本信息里。
 
-退出时会恢复桌面，独立看门狗也会在游戏进程异常退出后尝试恢复。运行记录位于 `%TEMP%\DesktopIconBilliards`。游戏期间若更改分辨率、DPI 或屏幕布局，本局会停止并恢复桌面。桌面图标需处于显示状态，同一时间只运行一个实例。
-
-## 打赏
-
-如果你喜欢这个项目，可以扫码赞赏。感谢支持！
-
-赞赏是对这个项目的自愿支持，不包含额外功能或专属技术支持。
-
-| 微信 | 支付宝 |
-| --- | --- |
-| <img src="assets/donation-wechat.jpg" alt="微信赞赏码" width="200"> | <img src="assets/donation-alipay.jpg" alt="支付宝赞赏码" width="200"> |
-
-[打开微信赞赏码](assets/donation-wechat.jpg) · [打开支付宝赞赏码](assets/donation-alipay.jpg)
-
-## 许可证
-
-[MIT](LICENSE) · Copyright (c) 2025–2026 LXG
+- 作者抖音：[@Soul_Yield](https://www.douyin.com/search/Soul_Yield)
+- GitHub：[Yue-psy](https://github.com/Yue-psy)
