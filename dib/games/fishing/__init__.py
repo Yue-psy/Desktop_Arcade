@@ -55,9 +55,16 @@ from .runner import FishingRunner
 # 让「卡片颜色 → 工具条颜色 → 水带高光」是同一个蓝，玩家一眼认出是同一款玩法。
 ACCENT = '#7cc6ff'
 POLL_MS = 50
-# 主线程写坐标的节拍。16ms ≈ 62Hz：动画线程 30fps 产出，主线程按最新一帧落盘，
-# 比 30fps 稍快就能保证「每一帧都写出去」，又不会把 Tk 事件循环挤住。
+# 主线程取坐标的节拍。16ms ≈ 62Hz：动画线程 30fps 产出，主线程按最新一帧落盘，
+# 不会把 Tk 事件循环挤住。**注意它不等于写 Shell 的节拍** —— 真正落盘还要过
+# ``IconWriteGate`` 那一道限速（见 ``ICON_WRITE_INTERVAL``），这里取快点是为了
+# 状态一变（咬钩、钓中、按 Tab）能在 16ms 内就取到新坐标。
 FLUSH_MS = 16
+# 写坐标的**最短间隔**（秒）。为什么不能每帧都写，见 :class:`IconWriteGate`：
+# Explorer 的桌面图标层会对连续的 ``SelectAndPositionItems`` 做重绘节流，写得太勤
+# 屏幕就永远停在上一帧。实测「跟得上」的边界在 250~280ms 之间（随机器负载浮动），
+# 0.4s 在边界上留了 40% 余量；再快的节拍换来的只是肉眼看不出的动画帧。
+ICON_WRITE_INTERVAL = 0.4
 TAB_HOTKEY_ID = 23091
 # 面板最小宽度：收起引导后内容变窄，窗口跟着缩，标题会被 Windows 截成
 # 「桌面游乐场…」。给个下限，让标题栏始终完整显示产品名 + 玩法名。
@@ -74,6 +81,59 @@ GUIDE_LINES = (
 )
 # 收起状态下只留一句指针，不复述规则（复述就成了第二份会过期的文案）。
 HINT_TIP = '点右上角「？」看怎么玩'
+
+
+class IconWriteGate:
+    """写桌面图标坐标的限速闸门：**写完一次，静默 ``interval`` 秒**。
+
+    为什么非有这道闸门不可（2026-12 真机实测，本机 1920×1080 / 100% DPI）：
+
+    ``IFolderView2.SelectAndPositionItems`` 每调用一次，Explorer 就会把桌面图标层的
+    重绘往后推；**只要下一次调用来得够快，那次重绘就永远不会发生**。实测（一次性
+    把 50 个图标搬进水带、不跑游戏、不建任何窗口，原位区采样像素变化 0 = 屏幕没动）：
+
+    =========  ==========================
+    写坐标节拍   洪泛期间屏幕是否跟着变
+    =========  ==========================
+    30 Hz      否（原位区变化 0）
+    20 Hz      否
+    15 Hz      否
+    10 Hz      否
+    5 Hz       否
+    4~3.6 Hz   否（250ms）
+    3.3 Hz     是（300ms）
+    2 Hz       是
+    =========  ==========================
+
+    边界并不锐利：同一台机器上重复测量，250ms 稳定「冻」、280ms 开始「活」，
+    所以真正的分界在 250~280ms 之间，且会随机器负载浮动。``ICON_WRITE_INTERVAL``
+    取 0.4s（约 2.5Hz），比边界慢 40%，留够余量。
+
+    这就是「图标搬了但屏幕上没动」那个发布阻断缺陷的根因 —— **与覆盖层无关**：
+    不建任何覆盖窗口、只按 30fps 连写坐标同样会冻；一次性 ``move()`` 从来没坏过。
+    代价是图标动画的视觉帧率被 Explorer 自己的重绘节流限制在每秒约 2.5 次；
+    水面、浮标、挣扎圈走独立的分层窗口（``UpdateLayeredWindow`` 是即时的，
+    不受这里影响），所以手感反馈依然在 30fps。
+    """
+
+    def __init__(self, interval=ICON_WRITE_INTERVAL):
+        self.interval = float(interval)
+        self.due = 0.0
+
+    def ready(self, now):
+        """现在允许写坐标吗？第一帧必须放行（开局落位要立刻发生）。"""
+        return now >= self.due
+
+    def wrote(self, now, count):
+        """登记一次落盘：``count`` 是真正写下去的条目数，0 表示什么都没写。
+
+        **只有真的写了才落闸**：这一条不能省 —— 局末图标全部归位时每一帧都「没有
+        变化」，若照样落闸，下一次真正的移动会被白白推迟一个节拍。
+        """
+        if count:
+            self.due = now + self.interval
+            return True
+        return False
 
 
 def _write_log(name, text):
@@ -162,6 +222,8 @@ class FishingApp:
         self.owned = False
         self.degraded = False      # 影子模式：自动排列开着，一个坐标都不写
         self.flushing = False      # 主线程写坐标的循环是否在跑
+        # 写 Shell 的限速闸门：见 IconWriteGate 的说明（写太勤屏幕就不刷新）。
+        self.icon_gate = IconWriteGate()
         self.tab = None
         self.watchdog = None
         self.hotkeys = None
@@ -384,6 +446,11 @@ class FishingApp:
         为什么必须在主线程：``ShellDesktop`` / ``LayoutSession`` 的 COM 接口指针是在
         这里创建的（STA），跨线程直接调用是未定义行为。动画线程只算不写，
         每帧把结果放单槽，本方法取走即清空 —— 主线程慢了就掉帧，不会积压坐标。
+
+        **落盘还要过 :class:`IconWriteGate` 的限速**：不是每帧都写。写得太勤
+        Explorer 会把桌面图标层的重绘一直往后推，屏幕就停在上一帧 —— 那正是
+        「图标在水带里、屏幕上却不动」这个缺陷的根因。动画线程的 30fps 产出继续跑
+        （水面、浮标、HUD 都是它画的，即时生效），只是写图标坐标降到约 3Hz。
         """
         if self.closing or not self.flushing:
             return
@@ -391,9 +458,11 @@ class FishingApp:
             if self.runner is not None:
                 if self.runner.error:
                     raise self.runner.error
-                positions = self.runner.take_positions()
-                if positions:
-                    self.session.place(positions)
+                stamp = time.monotonic()          # 只用于闸门，和动画的 perf_counter 无关
+                if self.icon_gate.ready(stamp):
+                    positions = self.runner.take_positions()
+                    if positions and self.session is not None:
+                        self.icon_gate.wrote(stamp, self.session.place(positions))
         except Exception as exc:  # PendingRecovery / COM 失败都走统一的失败处置
             self.fail(exc)
             return
@@ -418,7 +487,10 @@ class FishingApp:
             self.status.set('继续钓 · 随时按 Tab 把桌面还给你')
         try:
             # 不等下一帧：玩家按 Tab 的期待是「马上」。
-            self.session.place(stage.update(now, None))
+            # 注意 ``stage.update`` 用的是 perf_counter 那一套时钟（和 ``now`` 一致），
+            # 闸门用 monotonic —— 两个时钟原点不同，**绝不能混用**，所以分开命名。
+            self.icon_gate.wrote(time.monotonic(),
+                                 self.session.place(stage.update(now, None)))
         except Exception as exc:  # noqa: BLE001
             self.fail(exc)
 

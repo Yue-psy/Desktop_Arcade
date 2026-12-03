@@ -390,9 +390,19 @@ class FishingOverlay:
             self.stage.send_home_all(now)
         struggle = self.round.state == rules.STRUGGLE
         positions = self.stage.update(now, hook if struggle or self.highlight_identity else None)
+        # 已经回到原位的图标不再参与浮动，``Stage.positions()`` 也就不会再报它们。
+        # 但写坐标是被限速的（见 ``fishing.IconWriteGate``）：钓中的那条「飞回原位」
+        # 可能只写到半路就停了。补一次原位坐标，Shell 才会把它放回开局时的格子里 ——
+        # 已经写过的坐标会被 ``LayoutSession.place`` 的去重挡掉，不产生额外 Shell 调用。
+        positions.update(self.returned_positions())
         self.draw_life(now)
         self.draw_power(now)
         return positions
+
+    def returned_positions(self):
+        """已经归位（``GONE``）的图标：再报一次它们的**原始**坐标。"""
+        return {fish.identity: (fish.home_x, fish.home_y)
+                for fish in self.stage.fishes if fish.state == stage_module.GONE}
 
     def _handle(self, event, now, hook):
         """把规则层的事件翻成图标动作。规则层只吐字符串，不认识 stage。"""
