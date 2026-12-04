@@ -15,5 +15,8 @@ dist/
 *.log
 update.local.json
 
+# 钓鱼 v0.3 交接时留在磁盘上的真机验收脚本与截图（见 docs/fishing-v0.3-WIP.md）
+/scratch/
+
 # Website is deployed separately.
 /website/
