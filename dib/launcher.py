@@ -485,6 +485,11 @@ class Launcher:
         dialog.transient(self.root)
         dialog.resizable(False, False)
         dialog.configure(bg=BG_TOP)
+        try:
+            dialog.iconbitmap(str(config.ICON_PATH))
+        except tk.TclError:
+            # 换图标失败只是少了产品图标，不值得让打赏窗开不出来。
+            pass
         body = tk.Frame(dialog, bg=BG_TOP, padx=16, pady=14)
         body.pack()
         # 文案不写「微信扫码」：两种支付方式并排，只扫其中一张的人会觉得被排除。
