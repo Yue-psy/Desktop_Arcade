@@ -343,7 +343,7 @@ class Launcher:
         # 悬停与点击都走画布级的坐标命中：卡片内部有多个图元，
         # 逐图元绑 <Enter>/<Leave> 时鼠标滑过文字会连环触发 Enter/Leave 而闪烁。
         self.canvas.bind('<Motion>', self._motion)
-        self.canvas.bind('<Leave>', lambda event: self._set_hover(None))
+        self.canvas.bind('<Leave>', lambda event: self._leave())
         self.canvas.bind('<ButtonRelease-1>', self._release)
 
     def _origins(self):
@@ -379,9 +379,9 @@ class Launcher:
         self.donate_item = self.canvas.create_text(
             WIDTH - MARGIN_X, 600, anchor='e', font=(FONT, 8), fill=MUTED,
             text='打赏', tags=('donate',))
-        # 页脚只有这一个可点目标，绑在单个图元上是安全的（不像卡片内部有多个图元）。
-        self.canvas.tag_bind('donate', '<Enter>', lambda event: self._donate_hover(True))
-        self.canvas.tag_bind('donate', '<Leave>', lambda event: self._donate_hover(False))
+        # 悬停状态统一由画布级的 <Motion> 判定（见 _motion）：这里只绑点击。
+        # 同时绑图元的 <Enter>/<Leave> 会和画布的 <Motion> 抢着设光标，结果是
+        # 手指停在「打赏」上光标却变回箭头。
         self.canvas.tag_bind('donate', '<ButtonRelease-1>', lambda event: self.show_donation())
 
     def _donate_hover(self, inside):
@@ -420,7 +420,20 @@ class Launcher:
         return None
 
     def _motion(self, event):
+        box = self.canvas.bbox(self.donate_item)
+        over_donate = (box is not None and box[0] <= event.x <= box[2]
+                       and box[1] <= event.y <= box[3])
+        if over_donate:
+            # 先退出卡片悬停再点亮打赏：两个处理器都会设光标，只留最后一个结论。
+            self._set_hover(None)
+            self._donate_hover(True)
+            return
+        self._donate_hover(False)
         self._set_hover(self._card_at(event.x, event.y))
+
+    def _leave(self):
+        self._set_hover(None)
+        self._donate_hover(False)
 
     def _set_hover(self, index):
         if index == self.hovered:
