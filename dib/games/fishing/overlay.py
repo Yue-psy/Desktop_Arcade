@@ -66,9 +66,9 @@ SWP_NOSENDCHANGING = 0x0400
 FISH_SIZE = 160
 # 精灵预渲染的倾斜档位（度）。档位越少，缓存越小；5 档的观感已经足够「鱼在摆」
 TILTS = (-24.0, -12.0, 0.0, 12.0, 24.0)
-# 每条鱼最多缓存几张精灵（当前档位 + 上一档 + 反向）：一张 260² 的精灵约 270KB，
-# 50 条鱼 × 4 张 ≈ 54MB，不能再多了。
-SPRITES_PER_FISH = 4
+# 每条鱼最多缓存几张精灵（几个倾斜档 × 两个朝向 × 三个摆尾姿态）：一张 280² 的精灵
+# 约 300KB，50 条鱼 × 6 张 ≈ 90MB，已经到顶了 —— 再多就按最近最少使用丢掉。
+SPRITES_PER_FISH = 6
 # 换倾斜档位的滞回（度）。
 TILT_HYSTERESIS = 7.0
 # 每帧最多重画几张精灵：一张 260² 的精灵（拷贝 + 图标旋转 + 合成 + 上传）要 2–3ms，
@@ -78,15 +78,40 @@ REGEN_PER_FRAME = 1
 
 WATER_AMPLITUDE = 6.0
 WATER_SPEED = 0.85
-ROD_LENGTH = 168
-ROD_BOX = ROD_LENGTH * 2 + 24
 CAST_REACH = 0.46          # 最远抛竿距离 = 工作区宽度 × 该比例（鱼竿有射程）
 HOOK_BOX = 200             # 浮漂层边长（涟漪最大直径装得下）
-ARROW_BOX = 96
-TENSION_WIDTH = 34
-TENSION_HEIGHT = 250
-TENSION_GAP = 26
-PANEL_NONE = ''
+ARROW_BOX = art.ARROW_SIZE
+TENSION_WIDTH = art.TENSION_WIDTH
+TENSION_HEIGHT = art.TENSION_HEIGHT
+TENSION_INSET = art.TENSION_INSET
+BUBBLES = 14               # 上浮气泡的个数（每个一个分层窗口，别贪多）
+SHAFT_BOX = 300            # 光柱层的高度（水下最上面这一段）
+SHAFT_PHASES = 6           # 预渲染几个摆动相位（1Hz 轮播）
+TOAST_TOP = 84             # 提示条距画面顶部的距离
+LEAN_SECONDS = 0.42        # 提竿之后回正的时间
+# 立绘只能倾到 ±8°（再大就不像在钓鱼、像要摔倒），提竿上抬 4px。
+MAX_LEAN = scene_module.ANGLER_LEANS[-1]
+LIFT_PX = scene_module.ANGLER_LIFT
+# 卡片入场/淡出的时间桶：把连续的缩放+透明度离散成有限几帧，
+# 这样同一张卡最多重合成十几次，而不是每帧都做一次 resize（520×260 约 0.5ms）。
+CARD_ENTRY = 0.14
+BASKET_SQUASH = 0.22       # 收鱼进篓时鱼篓挤压回弹的时长
+DECK_SPLASH = 0.45         # 鱼摔在栈桥上那一圈水花 + 水珠的存在时间
+FX_BOX = 200
+# 这些层只在该出现的时候出现（启动时统一 show 会留下 (0,0) 的残留），
+TRANSIENT_LAYERS = ('arrow', 'card', 'fx', 'line', 'hook', 'toast')
+
+
+def tail_phase(variety, now):
+    """这一帧这条鱼该用哪个尾鳍姿态。
+
+    频率按物种（鲨鱼 0.8Hz、鲫鱼 2.2Hz…），映射成一个 3 姿态的循环：
+    中间 → 上扬 → 中间 → 下压。用 ``int`` 取整而不是连续相位，是为了让精灵缓存
+    只有 3 个键；真机上 90px 高的鱼身看不出「只有 3 帧」。
+    """
+    hz = rules.TAIL_HZ.get(variety, 1.4)
+    step = int(now * hz * 2.0) % 4
+    return {0: 0, 1: 1, 2: 0, 3: 2}[step]
 
 
 def _load_icon(identity, size=48):
@@ -209,6 +234,18 @@ class Layer:
         self.pos = (px, py)
         self.show()
 
+    def upload_bytes(self, data, size, x=None, y=None):
+        """贴预编码好的 BGRA 字节（内容同 :meth:`upload`，但跳过整图转换）。"""
+        px = self.pos[0] if x is None else int(x)
+        py = self.pos[1] if y is None else int(y)
+        if tuple(size) != tuple(self.size):
+            self.surface.close()
+            self.surface = LayerSurface(self.hwnd, size, px, py)
+            self.size = tuple(size)
+        self.surface.present_bytes(data, self.size, px, py)
+        self.pos = (px, py)
+        self.show()
+
     def move(self, x, y):
         point = (int(x), int(y))
         if point == self.pos:
@@ -261,9 +298,6 @@ class FishingOverlay:
         self.blocked_by = None
         self.last_blocked = None
         self.mover = Mover()
-        self.rod_angle = 0.0
-        self.rod_target = 0.0
-        self.rod_key = None
         self.pending_cast = None
         self.turn_started = 0.0
         self.phase = 0.0
@@ -280,6 +314,36 @@ class FishingOverlay:
         self.panel_key = None
         self.tension_key = None
         self.toast_key = None
+        # 箭头：整轮挣扎常显，换方向时角度插值 120ms；空档期亮度压下去
+        self.arrow_angle = 0.0
+        self.arrow_from = 0.0
+        self.arrow_to = 0.0
+        self.arrow_index = None
+        self.arrow_turned = 0.0
+        # 张力跳变时的白闪
+        self.tension_flash = 0.0
+        self.tension_value = 0.0
+        # 甩杆时立绘前倾的角度（0 → MAX_LEAN → 0）与提竿上抬
+        self.lean = 0.0
+        self.lift = 0.0
+        self.lean_started = None
+        self.angler_key = None
+        # 上鱼展示：卡片底板 / 三张摆尾档 / 鱼篓挤压 / 桥面水花
+        self.card = None
+        self.card_plan = None
+        self.card_key = None
+        self.big_icons = {}
+        self.squash_at = None
+        self.squash_key = None
+        self.deck_splash_at = None
+        self.fx_key = None
+        # 上浮气泡（每个一个分层窗口，位置每帧由 update 推进）
+        self.bubbles = []
+        self.bubble_layers = []
+        self.shaft_key = None
+        self.shaft_frames = []
+        self.surface_key = None
+        self.surface_cache = {}
         self.strip_sky = None
         self.strip_pier = None
         self.frame_samples = deque(maxlen=240)
@@ -310,7 +374,13 @@ class FishingOverlay:
                                '请在桌面右键菜单里勾选「查看 → 显示桌面图标」。')
         self.button = win32con.VK_RBUTTON if win32api.GetSystemMetrics(SM_SWAPBUTTON) \
             else win32con.VK_LBUTTON
-        self.font = scene_module.load_font(max(13, round(15 * primary[3] / 96)))
+        # 提示条的字号按 DPI 折一下：96dpi 下是 24px 粗体（所有者嫌上一版 8px 太小）
+        self.toast_font = scene_module.load_font(
+            max(18, round(art.TOAST_FONT_PX * primary[3] / 96)), bold=True)
+        # 战利品卡上的两行字（右半边：物种名 / 体长重量）
+        scale = max(1.0, primary[3] / 96.0)
+        self.card_name_font = scene_module.load_font(max(18, round(26 * scale)), bold=True)
+        self.card_stat_font = scene_module.load_font(max(12, round(17 * scale)))
         self.register_class()
 
     # -- 准备（工作线程，COM 需要初始化）---------------------------------
@@ -333,6 +403,10 @@ class FishingOverlay:
             # 拥挤度必须在取图标之前定下来：它决定鱼多大、图标在白窗里多小。
             skin.configure(rules.crowd_scale(len(self.items)))
             self.icons = {item['id']: _load_icon(item['id'], skin.ICON_PX) for item in self.items}
+            # 战利品卡上那个图标要 128px（48px 的硬拉上去会糊）。但 51 张 128px 的
+            # Shell 缩略图要 574ms —— 全都预取只为偶尔看一眼卡片，不值。改成**用哪张
+            # 取哪张**（`plan_card` 里按需取，约 12ms，发生在鱼正飞向栈桥的时候）。
+            self.big_icons = {}
             self.guide = scene_module.guide_panel(self.width, self.height, self.scene.water_y)
             strip_top = self.scene.water_y - art.SURFACE_ABOVE
             height = art.strip_height()
@@ -344,6 +418,8 @@ class FishingOverlay:
             self.strip_pier = self.scene.image.crop((0, max(0, strip_top), self.scene.pier[2],
                                                      max(0, strip_top) + height))
             self.build_pool()
+            self.shaft_frames = [art.shafts(self.width, SHAFT_BOX, step * 0.9)
+                                 for step in range(SHAFT_PHASES)]
             self.warm_sprites()
         finally:
             comtypes.CoUninitialize()
@@ -361,13 +437,17 @@ class FishingOverlay:
             tilt = rules.clamp(fish.tilt, TILTS[0], TILTS[-1])
             bucket = min(TILTS, key=lambda value: abs(value - tilt))
             fish.tilt_bucket = bucket
+            # 三个摆尾姿态 × 两个朝向：摆尾是每 0.2–0.6s 就换一次的，不预热会在开局
+            # 前十秒里不断撞上「这张还没画」的缓存缺失。
             for mirror in (False, True):
-                key = (bucket, mirror)
-                if key in cache:
-                    continue
-                cache[key] = skin.sprite(self.icons.get(fish.identity), bucket, fish.variety,
-                                         fish.size, mirror=mirror)
-                count += 1
+                for phase in range(rules.TAIL_PHASES):
+                    key = (bucket, mirror, phase)
+                    if key in cache:
+                        continue
+                    sprite = skin.sprite(self.icons.get(fish.identity), bucket,
+                                         fish.variety, fish.size, mirror=mirror, phase=phase)
+                    cache[key] = (sprite, sprite.convert('RGBa').tobytes('raw', 'BGRa'))
+                    count += 1
         diag.log(f'fishing: 预热精灵 {count} 张 {(time.perf_counter() - started) * 1000:.0f}ms')
 
     def load_wallpaper(self):
@@ -394,9 +474,8 @@ class FishingOverlay:
         self.stage = stage_module.build_stage(
             self.items, self.scene.water_bounds, FISH_SIZE, rng=self.rng,
             schedule=schedule, varieties=varieties, sizes=sizes, halves=halves)
-        self.round = rules.Round(len(self.items), self.scene.water_y, self.scene.basket, self.rng)
-        self.rod_angle = 0.0
-        self.rod_target = 0.0
+        self.round = rules.Round(len(self.items), self.scene.water_y, self.scene.basket, self.rng,
+                                 deck=self.scene.deck_point)
         counts = {}
         for variety in varieties:
             counts[variety] = counts.get(variety, 0) + 1
@@ -422,8 +501,12 @@ class FishingOverlay:
             self.was_down = bool(win32api.GetAsyncKeyState(self.button) & 0x8000)
             self.create_layers()
             self.layers['scene'].upload(self.scene.image, *self.to_parent(0, 0))
+            if self.shaft_frames:
+                self.layers['shafts'].upload(self.shaft_frames[0],
+                                            *self.to_parent(0, self.scene.water_y))
+                self.shaft_key = 0
             self.layers['tension'].upload(
-                art.tension_bar(0.0, TENSION_WIDTH, TENSION_HEIGHT), *self.tension_pos(0.0))
+                art.tension_bar(0.0, TENSION_WIDTH, TENSION_HEIGHT), *self.tension_pos())
             self.upload_panel(self.guide, 'guide')
             # journal 里记下「被藏的图标层」：本进程被强杀时，看门狗读 journal 就能
             # 把 SysListView32 放回来（``LayoutSession.restore`` 认这个键）。
@@ -432,8 +515,11 @@ class FishingOverlay:
             snapshot['hidden_listview'] = self.listview
             atomic_json(journal, snapshot)
             win32gui.ShowWindow(self.listview, win32con.SW_HIDE)
-            for layer in self.layers.values():
-                layer.show()
+            # 只把常驻层放出来：箭头/卡片/水花/浮漂这些是「有事才出现」的层，统一 show
+            # 会让它们在左上角 (0,0) 露出一帧残留内容（真机截图上就是左上角那个箭头）。
+            for name, layer in self.layers.items():
+                if name not in TRANSIENT_LAYERS:
+                    layer.show()
             self.visible = True
             diag.log(f'fishing overlay shown: work={self.work} layers={len(self.layers)} '
                      f'fish={len(self.fish_layers)} listview_items={listview_count(self.listview)}')
@@ -453,26 +539,43 @@ class FishingOverlay:
             layer = Layer(parent, LAYER_CLASS, blank, position[0], position[1],
                           name=f'fish{index}', mover=self.mover)
             self.fish_layers[item['id']] = layer
+        # 光柱：只盖水下最上面 300px，每 0.5s 重画一次（整幅会吃掉 2ms/帧）
+        self.create_layer('shafts', Image.new('RGBA', (self.width, SHAFT_BOX)), 0,
+                          self.scene.water_y).hide()
+        # 鱼篓：单独一层，收鱼进篓时要做 3px 挤压回弹（底图里的东西动不了）
+        self.create_layer('basket', self.scene.basket_image, *self.scene.basket_origin)
+        # 渔夫：整张立绘，5 个倾斜档预渲染（见 scene.Angler）
+        self.create_layer('angler', self.scene.angler.image_for(0.0),
+                          *self.scene.angler.origin)
+        # 上浮气泡：每个一个 20px 的小窗口，只在「换尺寸」时才重贴
+        self.bubbles = self.make_bubbles()
+        for index, bubble in enumerate(self.bubbles):
+            layer = self.create_layer(f'bubble{index}', art.bubble(bubble['r']),
+                                      bubble['x'], bubble['y'])
+            self.bubble_layers.append(layer)
         self.create_layer('line', self.line_frame((4, 4), (4, 4), (4, 4)), 0, 0).hide()
-        self.create_layer('rod', art.rod(ROD_LENGTH, 0.0), 0, 0).hide()
         self.create_layer('hook', Image.new('RGBA', (HOOK_BOX, HOOK_BOX)), 0, 0).hide()
-        self.create_layer('arrow', art.arrow('up', ARROW_BOX), 0, 0).hide()
-        self.create_layer('tension', art.tension_bar(0.0, TENSION_WIDTH, TENSION_HEIGHT), 0, 0)
-        self.create_layer('toast', art.toast(' ', self.font), 0, 0).hide()
+        self.create_layer('fx', Image.new('RGBA', (FX_BOX, FX_BOX)), 0, 0).hide()
+        self.create_layer('arrow', art.arrow(0.0, ARROW_BOX), 0, 0).hide()
+        self.create_layer('tension', art.tension_bar(0.0, TENSION_WIDTH, TENSION_HEIGHT),
+                          *self.tension_pos()) 
+        self.create_layer('toast', art.toast(' ', 'info', self.toast_font), 0, TOAST_TOP).hide()
+        self.create_layer('card', Image.new('RGBA', (art.CARD_WIDTH, art.CARD_HEIGHT)), 0, 0).hide()
         self.create_layer('panel', self.guide, 0, 0)
         self.stack()
 
     # 从底到顶的层序。**这一步不能省**：新建的子窗口默认落在兄弟窗口的顶部，
     # 于是「先建的场景层」会被后面的层级压住 —— 真机第一次跑就是这个症状：
     # 水面、栈桥、鱼篓都在（都画在场景层里），鱼、张力条、鱼竿全不见。
-    STACK = ('scene', 'surface')
+    STACK = ('scene', 'shafts', 'surface', 'basket')
 
     def stack(self):
         """按「底 → 顶」的顺序把各层重新摞一遍（每次 HWND_TOP 都会置顶，所以顺序即结果）。"""
         order = [self.layers[name] for name in self.STACK if name in self.layers]
+        order += list(self.bubble_layers)
         order += list(self.fish_layers.values())
         order += [self.layers[name] for name in
-                  ('line', 'rod', 'hook', 'arrow', 'tension', 'toast', 'panel')
+                  ('angler', 'line', 'hook', 'fx', 'arrow', 'tension', 'toast', 'card', 'panel')
                   if name in self.layers]
         for layer in order:
             if layer.hwnd:
@@ -538,7 +641,8 @@ class FishingOverlay:
                 layer.show()
             # 重新贴一次：分层窗口 hide/show 后内容还在，但位置/内容可能已落后一帧
             self.tension_key = self.panel_key = self.toast_key = None
-            self.rod_key = None
+            self.arrow_index = self.angler_key = self.shaft_key = None
+            self.card_key = self.fx_key = self.squash_key = None
             diag.log('fishing: 回到水里')
         self.hidden = hidden
 
@@ -554,13 +658,16 @@ class FishingOverlay:
 
     @property
     def rod_pivot(self):
-        return self.scene.rod_pivot
+        """兼容旧名：立绘的竿尖（鱼线起点）。"""
+        return self.rod_tip()
 
     def rod_tip(self):
-        radians = math.radians(self.rod_angle)
-        pivot = self.rod_pivot
-        return (pivot[0] + math.sin(radians) * ROD_LENGTH,
-                pivot[1] - math.cos(radians) * ROD_LENGTH)
+        """鱼线的起点 = 立绘的竿尖（**立绘自带鱼竿，不再画程序竿**）。
+
+        竿尖跟着倾斜档位绕脚底转，再减去提竿/呼吸的位移 —— 所以每帧算，不能缓存：
+        提竿那 4px 如果线跟不上，会看到线头离开竿尖。
+        """
+        return self.scene.angler.tip(self.lean, self.lift)
 
     # -- 每帧 --------------------------------------------------------------
     def draw(self, now, dt=0.0):
@@ -612,6 +719,11 @@ class FishingOverlay:
             return
         if self.round is None:
             return
+        if pressed and self.round.state == rules.SHOWCASE:
+            # 战利品卡：点一下任意处跳过（收杆那一下的按键不算 —— 规则层有 0.25s 的保护）
+            if self.round.skip_showcase(now):
+                diag.log('fishing: 战利品卡已跳过')
+            return
         if pressed and not self.pointer_blocked(local):
             if (self.round.can_cast() and local[1] < self.scene.water_y - 6
                     and local[0] > 8):
@@ -647,23 +759,21 @@ class FishingOverlay:
         return blocked
 
     def begin_cast(self, local, now):
-        """点击水线以上：鱼竿转向该点（180ms），转向完成才把线甩出去。"""
-        pivot = self.rod_pivot
-        self.rod_target = rules.waterfall_angle(pivot, local)
+        """点击水线以上：立绘前倾 + 提竿，``ROD_TURN_SECONDS`` 之后把线甩出去。"""
         self.turn_started = now
+        self.lean_started = now          # 立绘倾到 8°、上抬 4px（随后回正）
+        tip = self.rod_tip()
         reach = self.width * CAST_REACH
         x = rules.clamp(float(local[0]), 40.0, self.width - 40.0)
-        x = rules.clamp(x, pivot[0] - reach, pivot[0] + reach)
+        x = rules.clamp(x, tip[0] - reach, tip[0] + reach)
         self.pending_cast = (x, float(self.scene.water_y) + rules.BOB_DEPTH)
 
     def update_world(self, now, dt):
+        self.update_lean(now)
         if self.pending_cast is not None:
-            self.rod_angle = rules.spin_angle(self.rod_angle, self.rod_target,
-                                              now - self.turn_started)
             if now - self.turn_started >= rules.ROD_TURN_SECONDS:
                 target = self.pending_cast
                 self.pending_cast = None
-                self.rod_angle = self.rod_target
                 events = self.round.cast(target, now, origin=self.rod_tip())
                 if events:
                     diag.log(f'fishing cast: target=({target[0]:.0f},{target[1]:.0f}) '
@@ -714,9 +824,19 @@ class FishingOverlay:
                     fish = self.stage.take(self.hooked)
                     self.flying = fish
                     self.add_effect('splash', self.round.bobber, now, 0.6)
+                    if fish is not None:
+                        self.plan_card({'identity': fish.identity, 'variety': fish.variety,
+                                        'species': fish.species}, now)
+                    # 水花在**鱼落到栈桥上**那一刻才溅，不是刚出水面就溅
+                    self.deck_splash_at = now + rules.SHOW_LAND
                 self.hooked = None
             elif event == 'caught':
                 self.flying = None
+                self.squash_at = now              # 鱼篓挤压回弹
+                self.card = None
+                self.card_plan = None
+                self.card_key = None
+                self.layers['card'].hide()
                 view = self.round.view(now)
                 diag.log(f'fishing catch: caught={view["caught"]}/{view["total"]} '
                          f'clock={view["clock"]} miss={view["misses"]}')
@@ -729,8 +849,143 @@ class FishingOverlay:
         self.effects.append((kind, (float(point[0]), float(point[1])), now, seconds))
 
     # -- 绘制 --------------------------------------------------------------
+    def make_bubbles(self):
+        """一串上浮气泡：位置/半径/速度都是随机的，但**只随机一次**（开局定死）。"""
+        bubbles = []
+        for index in range(BUBBLES):
+            radius = self.rng.uniform(2.2, 5.0)
+            bubbles.append({
+                'x': self.rng.uniform(30, self.width - 30),
+                'y': self.rng.uniform(self.scene.water_y + 40, self.height - 20),
+                'r': radius,
+                'speed': self.rng.uniform(18.0, 42.0),
+                'sway': self.rng.uniform(0.0, math.tau),
+            })
+        return bubbles
+
+    def paint_bubbles(self, now):
+        """气泡：每帧只**移动**（批量提交），只有在换尺寸/重生时才重贴一张 14px 的小图。"""
+        for index, bubble in enumerate(self.bubbles):
+            layer = self.bubble_layers[index]
+            bubble['y'] -= bubble['speed'] * (1.0 / 60.0)
+            drift = math.sin(now * 1.4 + bubble['sway']) * 6.0
+            if bubble['y'] < self.scene.water_y + 6:
+                # 到水面破了：从底部重新起一个（半径也换一档，看起来不是同一个气泡）
+                bubble['y'] = self.height - self.rng.uniform(6, 40)
+                bubble['x'] = self.rng.uniform(20, self.width - 20)
+                bubble['r'] = self.rng.uniform(2.2, 5.0)
+                layer.upload(art.bubble(bubble['r']), *self.to_parent(bubble['x'], bubble['y']))
+                continue
+            bubble['x'] += drift * (1.0 / 60.0) * 0.6
+            if bubble['x'] < 6:
+                bubble['x'] = 6
+            elif bubble['x'] > self.width - 6:
+                bubble['x'] = self.width - 6
+            size = layer.size[0]
+            layer.move(*self.to_parent(bubble['x'] - size / 2.0, bubble['y'] - size / 2.0))
+            layer.show()
+
+    def paint_shafts(self, now):
+        """光柱：**预渲染 6 个相位**，1Hz 轮播 —— 只有一次贴图，没有每帧的绘制成本。
+
+        摆动周期取 2s（6 步循环），实测这个速度下「水在动」看得出来，又不会让人盯着看
+        光柱本身。预渲染放在 prepare 的工作线程里（6 张 1/4 分辨率的图，约 60ms）。
+        """
+        if not self.shaft_frames:
+            return
+        key = int(now) % len(self.shaft_frames)
+        if key == self.shaft_key:
+            return
+        self.shaft_key = key
+        frame = self.shaft_frames[key]
+        self.layers['shafts'].upload(frame, *self.to_parent(0, self.scene.water_y))
+
+    def update_lean(self, now):
+        """立绘的倾角与上抬（甩杆一次：倾到 8°、抬 4px，然后 0.42s 回正）。
+
+        两件事合在一个函数里算，是因为竿尖 = ``angler.tip(lean, lift)`` —— 鱼线要从
+        **这一帧真正贴上去的那张立绘**的竿尖发出，倾角和上抬只要有一项落后，线头就会
+        离开竿尖。
+        """
+        lean = 0.0
+        kick = 0.0
+        if self.lean_started is not None:
+            elapsed = now - self.lean_started
+            if elapsed < rules.ROD_TURN_SECONDS:
+                ratio = rules.clamp(elapsed / rules.ROD_TURN_SECONDS, 0.0, 1.0)
+                eased = 1.0 - (1.0 - ratio) ** 2
+                lean = MAX_LEAN * eased
+                kick = LIFT_PX * eased
+            elif elapsed < rules.ROD_TURN_SECONDS + LEAN_SECONDS:
+                ratio = rules.clamp((elapsed - rules.ROD_TURN_SECONDS) / LEAN_SECONDS, 0.0, 1.0)
+                lean = MAX_LEAN * (1.0 - ratio) ** 2
+                kick = LIFT_PX * (1.0 - ratio) ** 2
+            else:
+                self.lean_started = None
+        self.lean = lean
+        # 呼吸：每 3.6s 上下浮动 1.6px。静止的立绘看起来像贴纸，这一点点就够「活」。
+        self.lift = kick + 1.6 * math.sin(now * math.tau / 3.6)
+
+    def paint_angler(self, now):
+        """立绘：只在**换倾斜档**时重贴一张，其余每帧只移动（呼吸/提竿）。"""
+        angler = self.scene.angler
+        bucket = angler.bucket(self.lean)
+        if bucket != self.angler_key:
+            self.angler_key = bucket
+            self.layers['angler'].upload(angler.image_for(bucket), *angler.origin)
+        x, y = angler.origin
+        self.layers['angler'].move(*self.to_parent(x, y - self.lift))
+
+    def paint_basket(self, now):
+        """鱼篓：收鱼进篓时挤压 3px 再弹回来（底边不动，像被压了一下）。"""
+        layer = self.layers['basket']
+        image = self.scene.basket_image
+        pulse = 0.0
+        if self.squash_at is not None:
+            ratio = (now - self.squash_at) / BASKET_SQUASH
+            if ratio >= 1.0:
+                self.squash_at = None
+            else:
+                pulse = math.sin(max(0.0, ratio) * math.pi)
+        key = int(round(pulse * 3))
+        if key == self.squash_key:
+            return
+        self.squash_key = key
+        if key:
+            height = max(8, image.height - key)
+            frame = image.resize((image.width + key, height), Image.Resampling.BILINEAR)
+            origin = (self.scene.basket_origin[0] - key // 2,
+                      self.scene.basket_origin[1] + (image.height - height))
+            layer.upload(frame, *self.to_parent(*origin))
+        else:
+            layer.upload(image, *self.to_parent(*self.scene.basket_origin))
+
+    def paint_fx(self, now):
+        """鱼摔在栈桥上那一圈水花 + 几滴水珠（一次性，0.45s 后收层）。"""
+        layer = self.layers['fx']
+        if self.deck_splash_at is None:
+            if self.fx_key is not None:
+                self.fx_key = None
+                layer.hide()
+            return
+        ratio = (now - self.deck_splash_at) / DECK_SPLASH
+        if ratio >= 1.0 or ratio < 0.0:
+            if ratio >= 1.0:
+                self.deck_splash_at = None
+                self.fx_key = None
+                layer.hide()
+            return
+        key = int(ratio * 6)
+        if key != self.fx_key:
+            self.fx_key = key
+            frame = art.deck_splash(FX_BOX, ratio)
+            point = self.round.deck if self.round else (0.0, 0.0)
+            self.layers['fx'].upload(frame, *self.to_parent(point[0] - FX_BOX / 2.0,
+                                                            point[1] - FX_BOX / 2.0))
+
     def render(self, now):
-        for name in ('surface', 'rod', 'line', 'fish', 'hook', 'arrow', 'tension', 'toast'):
+        for name in ('shafts', 'surface', 'bubbles', 'fish', 'basket', 'angler', 'line',
+                     'hook', 'fx', 'arrow', 'tension', 'toast', 'card'):
             started = time.perf_counter()
             getattr(self, 'paint_' + name)(now)
             self.note_step(name, time.perf_counter() - started)
@@ -743,15 +998,25 @@ class FishingOverlay:
         self.steps[name] = (total + seconds, count + 1)
 
     def paint_surface(self, now=None):
-        """水面那条带子：1920×34 的整幅上传约 3ms，所以每两帧贴一次。
+        """水面那条带子：**按相位桶缓存**，1920×34 的整幅上传只在换桶时发生。
 
-        水线正弦的速度是 0.85 rad/s，30Hz 下每帧位移不到 0.5px —— 看不出差别，
-        但省下的 1.5ms 是「能不能稳在 60fps」的余量。
+        一条 1920×34 的水面现画要 4.2ms（960 个采样点 × 两次 sin + 两条 960 段折线），
+        每两帧贴一次就是 2ms/帧的固定开销。相位是单调递增的，切成 1/90 弧度之后每个桶
+        只算一次、之后一直是缓存命中 —— 水面的最大位移 0.07px，肉眼绝对看不出「分桶」。
         """
         if self.frames % 2:
             return
+        bucket = art.surface_bucket(self.phase)
+        if bucket == self.surface_key:
+            return
+        self.surface_key = bucket
+        frame = self.surface_cache.get(bucket)
+        if frame is None:
+            frame = self.strip_frame(bucket * (math.tau / art.SURFACE_BUCKETS))
+            if len(self.surface_cache) > 16:
+                self.surface_cache.clear()      # 相位单调走，旧桶不会再回来
+            self.surface_cache[bucket] = frame
         top = self.scene.water_y - art.SURFACE_ABOVE
-        frame = self.strip_frame(self.phase)
         self.layers['surface'].upload(frame, *self.to_parent(0, top))
 
     def strip_frame(self, phase):
@@ -759,29 +1024,26 @@ class FishingOverlay:
                                  self.scene.water_y, phase, self.strip_sky, self.strip_pier,
                                  self.scene.pier[2])
 
-    def paint_rod(self, now):
-        key = round(self.rod_angle * 2) / 2.0
-        layer = self.layers['rod']
-        if key != self.rod_key:
-            self.rod_key = key
-            frame = art.rod(ROD_LENGTH, self.rod_angle)
-            pivot = self.rod_pivot
-            x = pivot[0] - frame.width / 2.0
-            y = pivot[1] - frame.height + 10
-            layer.upload(frame, *self.to_parent(x, y))
-        layer.move(*self.to_parent(self.rod_pivot[0] - layer.size[0] / 2.0,
-                                   self.rod_pivot[1] - layer.size[1] + 10))
-
     def line_endpoints(self, now):
         """鱼线的三个点（起点 / 控制点 / 终点）；没有线就返回 None。"""
-        if self.round.cast_to is None:
-            return None
+        round_ = self.round
         start = self.rod_tip()
-        if self.round.state == rules.FLYING:
-            end = self.round.line_point(now)
-            control = self.round.cast_control
+        if round_.state == rules.SHOWCASE:
+            # 拉上岸这一段：线从竿尖绷到鱼身上（不收线的话鱼会「飞」得像没挂线）。
+            # 卡片那一段鱼已经躺在桥上，线收回到竿尖即「无线」；进篓那段也不再画线。
+            if round_.showcase is None or round_.showcase.phase(now) != 'land':
+                return None
+            end = round_.landing_point(now)
+            if end is None:
+                return None
+            return (start, art.line_box_point(start, end, sag=14.0), end)
+        if round_.cast_to is None:
+            return None
+        if round_.state == rules.FLYING:
+            end = round_.line_point(now)
+            control = round_.cast_control
         else:
-            end = self.round.bobber
+            end = round_.bobber
             control = art.line_box_point(start, end, sag=26.0)
         if end is None:
             return None
@@ -819,12 +1081,17 @@ class FishingOverlay:
                       fill=art.LINE_COLOR + (215,), width=1, joint='curve')
         return frame
 
-    def sprite_for(self, fish):
+    def sprite_for(self, fish, now, mirror=None):
         """取（必要时生成）这条鱼当前档位的精灵。
 
         档位带**滞回**：只有偏离当前档位超过 ``TILT_HYSTERESIS`` 度才换档。鱼在 0°
         附近抖一下（竖直速度刚过零点）就来回升档的话，每升一次档都要重画一张
         260² 的精灵（约 2ms），50 条鱼叠起来直接掉出 60fps。
+
+        预算（``regen_budget``）用完时**沿用上一张**精灵顶一帧 —— 但只有在上张存在时
+        才能顶：开局第一帧预算虽然给得很多（``len(stage) * 2``），51 条鱼 × 3 姿态 ×
+        2 朝向一共 306 张，仍在半途就会用完，那时若还返回 ``None``，``place_sprite``
+        会直接崩在解包上（真机踩过）。
         """
         tilt = rules.clamp(fish.tilt, TILTS[0], TILTS[-1])
         current = getattr(fish, 'tilt_bucket', None)
@@ -832,48 +1099,63 @@ class FishingOverlay:
             current = min(TILTS, key=lambda value: abs(value - tilt))
             fish.tilt_bucket = current
         bucket = current
-        mirror = bool(fish.facing_left)
-        key = (bucket, mirror)
+        facing = bool(fish.facing_left) if mirror is None else bool(mirror)
+        phase = tail_phase(fish.variety, now)
+        if phase != fish.tail_phase:
+            fish.tail_phase = phase
+        key = (bucket, facing, phase)
         cache = self.sprites.setdefault(fish.identity, {})
-        sprite = cache.get(key)
-        if sprite is None:
-            previous = getattr(fish, 'sprite', None)
+        entry = cache.get(key)
+        if entry is None:
+            previous = getattr(fish, 'sprite_entry', None)
             if previous is not None and self.regen_budget <= 0:
                 return previous          # 本帧预算用完：先沿用上一张，下一帧再画
             self.regen_budget -= 1
             sprite = skin.sprite(self.icons.get(fish.identity), bucket, fish.variety,
-                                 fish.size, mirror=mirror)
-            cache[key] = sprite
+                                 fish.size, mirror=facing, phase=phase)
+            # 顺手把「预乘 BGRA 字节」也算好存着：重贴时只剩一次 memmove，
+            # 不然每换一次摆尾姿态就要重新 convert+tobytes 一遍整图（约 1ms）。
+            cache[key] = (sprite, sprite.convert('RGBa').tobytes('raw', 'BGRa'))
             while len(cache) > SPRITES_PER_FISH:
                 cache.pop(next(iter(cache)))
-        fish.sprite = sprite
-        return sprite
+            entry = cache[key]
+        fish.sprite_entry = entry
+        return entry
 
     def paint_fish(self, now):
         """每条鱼一个窗口：位置每帧跟，内容只在倾斜档位/朝向变了才重贴。"""
+        showcase = self.round.showcase if self.round is not None else None
         for fish in self.stage:
             layer = self.fish_layers.get(fish.identity)
             if layer is None:
                 continue
-            self.place_sprite(layer, fish.x, fish.y, self.sprite_for(fish))
+            self.place_sprite(layer, fish.x, fish.y, self.sprite_for(fish, now))
         if self.flying is not None:
-            # 上鱼弧线：同一条鱼换成沿抛物线飞，不再由 stage 管位置
+            # 上鱼展示：同一条鱼交给 showcase 的三段时间轴（拉上岸 / 停桥上 / 进鱼篓）
             point = self.round.landing_point(now)
             layer = self.fish_layers.get(self.flying.identity)
             if layer is not None and point is not None:
-                self.place_sprite(layer, point[0], point[1], self.sprite_for(self.flying))
+                mirror = None
+                if showcase is not None and showcase.phase(now) == 'land':
+                    mirror = showcase.land_mirror(now)      # 空中甩尾：左右翻着摆
+                self.place_sprite(layer, point[0], point[1],
+                                  self.sprite_for(self.flying, now, mirror=mirror))
             return
         for identity, layer in self.fish_layers.items():
             if identity not in self.stage.fishes:
                 layer.hide()
 
-    def place_sprite(self, layer, x, y, sprite):
+    def place_sprite(self, layer, x, y, entry):
+        if entry is None:
+            layer.hide()
+            return
+        sprite, data = entry
         key = id(sprite)
         position = self.to_parent(x - sprite.width / 2.0, y - sprite.height / 2.0)
         if layer.visible is False or getattr(layer, 'sprite_key', None) != key:
             layer.sprite_key = key
             self.bump('fish_upload')
-            layer.upload(sprite, *position)
+            layer.upload_bytes(data, sprite.size, *position)
         else:
             self.bump('fish_move')
             layer.move(*position)
@@ -886,7 +1168,9 @@ class FishingOverlay:
         layer = self.layers['hook']
         bobber = self.round.bobber
         fight = self.round.fight
-        if bobber is None:
+        # 展示阶段浮漂已经被提出水面（鱼在栈桥上），浮漂层必须收起来 —— 否则会看到
+        # 「鱼在桥上、浮漂还在水里抖」。
+        if bobber is None or self.round.state == rules.SHOWCASE:
             layer.hide()
             return
         frame = self.hook_frame(now, bobber, fight)
@@ -926,55 +1210,189 @@ class FishingOverlay:
         return frame
 
     def paint_arrow(self, now):
+        """挣扎箭头：**整轮挣扎期间一直挂在被咬住那条鱼的正上方**。
+
+        上一版实机截图里箭头找不到（只有 8px 小字），所有者根本不知道往哪拖。现在：
+        箭头本体 ≥64px、带深色圆底板、位置钉在鱼头顶上方；整轮常显，只有「能不能被
+        判定」用亮度区分（显示窗亮、空档暗），换方向时 120ms 转过去，最后 0.3s 变红闪。
+        """
         layer = self.layers['arrow']
         fight = self.round.fight
-        direction = fight.arrow_at(now) if fight is not None else None
-        if direction is None or self.round.state != rules.FIGHT:
+        if fight is None or self.round.state != rules.FIGHT:
+            self.arrow_index = None
             layer.hide()
             return
-        progress = fight.arrow_progress(now)
+        state = fight.arrow_state(now)
+        if state is None:
+            layer.hide()
+            self.arrow_index = None
+            return
+        if state['index'] != self.arrow_index:
+            # 换方向：起点是「当前显示的角度」，终点是新方向的角度（走最短弧）
+            self.arrow_index = state['index']
+            self.arrow_from = self.arrow_angle
+            target = rules.ARROW_ANGLE[state['direction']]
+            delta = (target - self.arrow_angle + 180.0) % 360.0 - 180.0
+            self.arrow_to = self.arrow_angle + delta
+            self.arrow_turned = now
+        ratio = rules.clamp((now - self.arrow_turned) / rules.ARROW_TURN_SECONDS, 0.0, 1.0)
+        eased = 1.0 - (1.0 - ratio) ** 3
+        self.arrow_angle = self.arrow_from + (self.arrow_to - self.arrow_from) * eased
+        pulse = 1.0 + 0.055 * math.sin(now * 9.0)
+        frame = art.arrow(self.arrow_angle % 360.0, ARROW_BOX,
+                          progress=state['progress'], scale=pulse,
+                          hot=state['hot'], warn=state['leaving'])
         fish = self.stage.fishes.get(self.hooked) if self.hooked else None
         if fish is not None:
-            position = (fish.x, fish.y)
-            half = fish.half_extent
+            position, half = (fish.x, fish.y), fish.half_extent
         else:
             position = self.round.bobber or (self.width / 2.0, self.scene.water_y + 60.0)
             half = FISH_SIZE * 0.34
-        frame = art.arrow(direction, ARROW_BOX, progress=progress,
-                          hot=fight.feedback == 'segment')
         x = position[0] - ARROW_BOX / 2.0
-        y = position[1] - half - ARROW_BOX * 0.72
+        y = position[1] - half - ARROW_BOX + 18
+        y = max(18.0, min(y, self.scene.water_y - ARROW_BOX * 0.35))
         layer.upload(frame, *self.to_parent(x, y))
 
-    def tension_pos(self, value):
-        x = self.width - TENSION_WIDTH - TENSION_GAP
-        y = self.scene.water_y + 26
+    def tension_pos(self):
+        """张力条位置：内缩 24px，落在水线下方 —— 上一版贴边被裁掉了一半。"""
+        x = self.width - TENSION_INSET - TENSION_WIDTH
+        y = self.scene.water_y + 34
         return (x, y)
 
     def paint_tension(self, now):
         fight = self.round.fight
         value = fight.tension if fight is not None else 0.0
-        key = (round(value * 100), self.round.state)
+        if abs(value - self.tension_value) > 0.02:
+            # 数值跳变（拖对/拖错）→ 白闪 200ms。这是玩家判断「我是不是快脱钩了」的唯一信号。
+            self.tension_flash = 1.0
+            self.tension_value = value
+        else:
+            self.tension_flash = max(0.0, self.tension_flash - 0.09)
+        key = (round(value * 100), round(self.tension_flash * 4))
         if key == self.tension_key:
             return
         self.tension_key = key
-        frame = art.tension_bar(value, TENSION_WIDTH, TENSION_HEIGHT)
-        self.layers['tension'].upload(frame, *self.to_parent(*self.tension_pos(value)))
+        frame = art.tension_bar(value, TENSION_WIDTH, TENSION_HEIGHT, flash=self.tension_flash)
+        self.layers['tension'].upload(frame, *self.to_parent(*self.tension_pos()))
 
     def paint_toast(self, now):
+        """屏幕上部那条提示：24px 粗体 + 彩条，上浮入场。
+
+        入场动画只在前 0.22s 需要重画（位置/透明度在变），之后纯移动不重贴 ——
+        一张 900×48 的提示条重贴一次约 0.1ms，但没必要每帧都付。
+        """
         layer = self.layers['toast']
         message = self.round.message
+        if self.panel_key == 'settlement':
+            message = ''          # 结算面板自己有标题，别在它上面再飘一条提示
         if not message:
             layer.hide()
             self.toast_key = None
             return
-        if message == self.toast_key:
+        age = max(0.0, now - self.round.message_at)
+        rising = age < 0.22
+        key = (message, self.round.message_kind, round(min(age, 0.22) * 20))
+        if key != self.toast_key:
+            self.toast_key = key
+            frame = art.toast(message, self.round.message_kind, self.toast_font)
+            self.layers['toast'].upload(frame, *self.to_parent(
+                (self.width - frame.width) / 2.0, TOAST_TOP))
+        rise = 12.0 * (1.0 - min(1.0, age / 0.22)) ** 2
+        width = layer.size[0]
+        layer.move(*self.to_parent((self.width - width) / 2.0, TOAST_TOP - rise))
+
+    # -- 上鱼展示：战利品卡 ------------------------------------------------
+    def plan_card(self, catch, now):
+        """鱼上岸的瞬间就把卡片要用的东西排进队列（**不在卡片该出现的那一帧现做**）。
+
+        一张 2.2× 的精灵要 15–20ms（鲨鱼 636² 更贵）—— 放在卡片浮出的那一帧做，就是一次
+        肉眼可见的卡顿。所以分三帧各做一张摆尾档，正好塞在「拉上岸」那 0.6s 里。
+        """
+        identity = (catch or {}).get('identity')
+        variety = (catch or {}).get('variety') or rules.DEFAULT_VARIETY
+        icon = self.big_icon(identity)
+        length, weight = rules.loot_stats(identity or variety, variety)
+        base, box = art.loot_card(icon, rules.loot_label(variety),
+                                  rules.loot_text(length, weight),
+                                  name_font=self.card_name_font, stat_font=self.card_stat_font)
+        self.card = {'variety': variety, 'base': base, 'box': box, 'fish': [None, None, None]}
+        self.card_plan = {'species': variety, 'icon': icon, 'step': 0}
+        self.card_key = None
+
+    def big_icon(self, identity):
+        """128px 的图标（战利品卡/结算网格用），按需取一次并记住。
+
+        取一张要 ~12ms（一次 Shell 缩略图 + 缩放），所以只在真要显示时取 —— 换来的是
+        开局少等 0.57s。取失败就退回 48px 的小图（宁可糊一点，也不能没有图标）。
+        """
+        if not identity:
+            return None
+        icon = self.big_icons.get(identity)
+        if icon is None:
+            try:
+                icon = _load_icon(identity, 128)
+            except Exception:                     # noqa: BLE001 - 图标取不到不该拦住展示
+                icon = self.icons.get(identity)
+            self.big_icons[identity] = icon
+        return icon
+
+    def build_card_fish(self, index):
+        """预渲染第 ``index`` 个摆尾档的 2.2× 鱼身（一帧只做一张）。"""
+        if self.card is None or self.card_plan is None:
             return
-        self.toast_key = message
-        frame = art.toast(message, self.font)
-        x = (self.width - frame.width) / 2.0
-        y = self.height - 176.0
-        layer.upload(frame, *self.to_parent(x, y))
+        variety = self.card['variety']
+        sprite = skin.big_sprite(self.card_plan['icon'], variety, 2.2, index)
+        self.card['fish'][index] = art.fit_fish(sprite, self.card['box'])
+
+    def paint_card(self, now):
+        """战利品卡：入场 140ms（下方 24px + 0.94→1.0）、在场 1.8s、淡出 160ms。"""
+        layer = self.layers['card']
+        round_ = self.round
+        showcase = round_.showcase if round_ is not None else None
+        if showcase is None or self.card is None:
+            if self.card_key is not None:
+                self.card_key = None
+                layer.hide()
+            return
+        stage = showcase.phase(now)
+        if stage not in ('card', 'pack'):
+            # 还在拉上岸：这一帧先补一张鱼身（三帧补完），卡片先不显示
+            if self.card_plan is not None and self.card_plan['step'] < 3:
+                self.build_card_fish(self.card_plan['step'])
+                self.card_plan['step'] += 1
+            if self.card_key is not None:
+                self.card_key = None
+                layer.hide()
+            return
+        alpha = showcase.card_alpha(now)
+        if alpha <= 0.01:
+            if self.card_key is not None:
+                self.card_key = None
+                layer.hide()
+            return
+        phase = int(showcase.card_elapsed(now) * rules.TAIL_HZ.get(self.card['variety'], 1.4) * 2) % 3
+        fish = self.card['fish'][phase] or self.card['fish'][0]
+        scale = showcase.card_scale(now) if stage == 'card' else 1.0
+        rise = showcase.card_rise(now)
+        key = (phase, round(scale * 100), round(alpha * 12))
+        if key != self.card_key:
+            self.card_key = key
+            frame = self.card['base'].copy()
+            if fish is not None:
+                frame.alpha_composite(fish[0], fish[1])
+            if abs(scale - 1.0) > 0.004:
+                width = max(1, int(round(frame.width * scale)))
+                height = max(1, int(round(frame.height * scale)))
+                frame = frame.resize((width, height), Image.Resampling.BICUBIC)
+            if alpha < 0.999:
+                frame.putalpha(frame.getchannel('A').point(lambda value: int(value * alpha)))
+            x = (self.width - frame.width) / 2.0
+            y = (self.height - frame.height) / 2.0 - self.height * 0.06 + rise
+            layer.upload(frame, *self.to_parent(x, y))
+            return
+        x = (self.width - layer.size[0]) / 2.0
+        y = (self.height - layer.size[1]) / 2.0 - self.height * 0.06 + rise
+        layer.move(*self.to_parent(x, y))
 
     # -- 面板（开局图解 / 结算）-------------------------------------------
     def panel_visible(self):
@@ -993,9 +1411,22 @@ class FishingOverlay:
             diag.log('fishing: 图解已跳过')
 
     def build_settlement(self, now):
+        """结算页：标题 + 战利品网格（每条钓到的鱼一格：64px 图标 + 物种名）。
+
+        这是整局唯一一次让玩家「看着自己的收获」的地方，所以不再只写两行字，
+        而是把这一局的每一条鱼一个个摆出来。
+        """
         view = self.round.view(now)
-        lines = view['settlement'] or [f'用时 {view["clock"]}', f'钓到 {view["caught"]} 条']
-        self.settlement = scene_module.settlement_panel(self.width, self.height, lines)
+        trophies = []
+        for catch in self.round.caught:
+            identity = (catch or {}).get('identity')
+            variety = (catch or {}).get('variety') or rules.DEFAULT_VARIETY
+            trophies.append({'icon': self.big_icon(identity) or self.icons.get(identity),
+                             'label': rules.loot_label(variety)})
+        title = f'一共 {view["caught"]} 条 · 用时 {view["clock"]}'
+        subtitle = f'脱钩 {view["misses"]} 次' if view['misses'] else ''
+        self.settlement = scene_module.settlement_panel(self.width, self.height, title,
+                                                       trophies, subtitle=subtitle)
         self.upload_panel(self.settlement, 'settlement')
 
     # -- 给工具条的一帧 ----------------------------------------------------

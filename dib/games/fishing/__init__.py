@@ -42,7 +42,6 @@ from ... import config, diag
 from ...display import dpi_context
 from ...hotkeys import Hotkeys
 from ...instance import acquire_instance, claim_instance_mutex
-from ...panel import BG, CARD, FONT, MUTED, TEXT
 from ...paths import runtime_directory
 from ...shell import LayoutSession, PendingRecovery, ShellDesktop
 from .overlay import FishingOverlay
@@ -140,7 +139,15 @@ class GameKeys:
 
 
 class FishingApp:
-    """Tk 宿主：工具条窗口、布局会话、看门狗与轮询。"""
+    """Tk 宿主：**一个隐形根窗口** + 布局会话 + 看门狗。
+
+    v0.3 第二轮把原来那个「钓鱼」状态窗整个删了：它带 Windows 标题栏、用时/鱼获/张力、
+    一个「结束（Esc）」按钮，浮在真实桌面图标上面，一眼就是调试窗的样子。那些信息
+    图解面板与自绘 HUD 里全都有，**屏幕上不许出现第二个窗口**。
+
+    Tk 根窗口留着（``withdraw()`` 掉）只为了三件事：``after`` 轮询热键、承载错误弹窗
+    的父窗口、以及 ``mainloop``。它不可见、不进任务栏、也不吃点击。
+    """
 
     def __init__(self, root, instance_handle):
         self.root = root
@@ -155,73 +162,13 @@ class FishingApp:
         self.deadline = 0.0
         self.finished_shown = False
         self.journal = runtime_directory() / 'layout.json'
+        root.withdraw()                 # 隐形：只剩事件循环与弹窗父窗口的作用
         root.title(f'{config.PRODUCT_NAME} · 钓鱼')
-        root.configure(bg=BG)
-        root.resizable(False, False)
-        try:
-            root.iconbitmap(str(config.ICON_PATH))
-        except tk.TclError:
-            pass
         ctypes.windll.user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-2))
-        self.build_ui()
         root.protocol('WM_DELETE_WINDOW', self.close)
         root.bind('<Escape>', lambda event: self.close())
-        self.place_window()
         self.hotkeys = Hotkeys()
         root.after(20, self.start)
-
-    # -- 界面 --------------------------------------------------------------
-    def build_ui(self):
-        body = tk.Frame(self.root, bg=BG, padx=18, pady=14)
-        body.pack(fill='both', expand=True)
-        header = tk.Frame(body, bg=BG)
-        header.pack(fill='x')
-        tk.Label(header, text='钓鱼', font=(FONT, 16, 'bold'), fg=TEXT, bg=BG).pack(side='left')
-        tk.Label(header, text='图标在水里游 · 退出即还原', font=(FONT, 9), fg=MUTED, bg=BG).pack(
-            side='left', padx=(10, 0), pady=(4, 0))
-
-        stats = tk.Frame(body, bg=CARD, padx=12, pady=10)
-        stats.pack(fill='x', pady=(10, 0))
-        self.clock = tk.StringVar(master=self.root, value='00:00')
-        self.basket = tk.StringVar(master=self.root, value='0/0')
-        self.tension = tk.StringVar(master=self.root, value='0%')
-        for column, (title, variable, color) in enumerate((
-                ('用时', self.clock, TEXT),
-                ('鱼篓', self.basket, ACCENT),
-                ('张力', self.tension, TEXT))):
-            cell = tk.Frame(stats, bg=CARD)
-            cell.grid(row=0, column=column, sticky='nsew', padx=(0, 18))
-            tk.Label(cell, text=title, font=(FONT, 8), fg=MUTED, bg=CARD, anchor='w').pack(fill='x')
-            tk.Label(cell, textvariable=variable, font=(FONT, 15, 'bold'),
-                     fg=color, bg=CARD, anchor='w').pack(fill='x')
-
-        self.status = tk.StringVar(master=self.root, value='正在准备桌面钓场…')
-        tk.Label(body, textvariable=self.status, font=(FONT, 10), fg=TEXT, bg=BG,
-                 anchor='w', wraplength=330, justify='left').pack(fill='x', pady=(10, 0))
-
-        self.hint = tk.StringVar(master=self.root, value='点一下跳过图解')
-        tk.Label(body, textvariable=self.hint, font=(FONT, 8), fg=MUTED, bg=BG,
-                 anchor='w', justify='left', wraplength=290).pack(fill='x', pady=(8, 0))
-
-        self.button = tk.Button(body, text='结束（Esc）', command=self.close, font=(FONT, 10),
-                                fg=TEXT, bg=CARD, activebackground='#2b4a44',
-                                activeforeground=TEXT, relief='flat', bd=0, padx=14, pady=6,
-                                highlightthickness=0)
-        self.button.pack(anchor='e', pady=(12, 0))
-
-    def apply_size(self):
-        self.root.update_idletasks()
-        width = max(self.root.winfo_reqwidth(), MIN_WIDTH)
-        self.root.geometry(f'{width}x{self.root.winfo_reqheight()}')
-
-    def place_window(self):
-        """放在主屏上方居中：不压住水面，也不挡住任务栏。"""
-        self.apply_size()
-        width = max(self.root.winfo_reqwidth(), MIN_WIDTH)
-        monitor = win32api.MonitorFromPoint((0, 0), win32con.MONITOR_DEFAULTTOPRIMARY)
-        left, top, right, _bottom = win32api.GetMonitorInfo(monitor)['Work']
-        x = left + max(0, (right - left - width) // 2)
-        self.root.geometry(f'+{x}+{top + 8}')
 
     # -- 生命周期 ----------------------------------------------------------
     def start(self):
@@ -249,11 +196,8 @@ class FishingApp:
             self.keys = GameKeys()
             self.watchdog = self.spawn_watchdog()
             self.deadline = time.monotonic() + START_TIMEOUT
-            hint = '按 Tab 随时把桌面还给你'
             if not self.keys.tab_registered:
-                hint = f'{hint}（Tab 被其它程序占用，退出请按 Esc）'
-                diag.log('fishing: Tab 热键注册失败，已在界面上告知玩家')
-            self.hint.set(f'{hint} · 点一下跳过图解')
+                diag.log('fishing: Tab 热键注册失败（被其它程序占用），退出只能按 Esc')
             self.poll()
         except Exception as exc:
             self.fail(exc)
@@ -309,36 +253,18 @@ class FishingApp:
                             raise RuntimeError('无法启动桌面恢复守护。')
                         self.runner.request_show(self.session.snapshot, self.journal)
             else:
-                self.show_view(self.runner.take_snapshots()[-1:] or [])
+                self.track_progress(self.runner.take_snapshots()[-1:] or [])
             self.root.after(POLL_MS, self.poll)
         except Exception as exc:
             self.fail(exc)
 
-    def show_view(self, snapshots):
+    def track_progress(self, snapshots):
+        """界面没有了，但**日志不能少**：完局的统计仍然要落到 diag 里。"""
         if not snapshots:
             return
         view = snapshots[-1]
-        self.clock.set(view['clock'])
-        self.basket.set(f'{view["caught"]}/{view["total"]}')
-        self.tension.set(f'{int(round(view["tension"] * 100))}%')
-        status = {
-            'ready': '点水面上方甩杆',
-            'flying': '甩杆…',
-            'waiting': '等鱼咬钩…',
-            'fight': '拉鱼！按住往箭头的反方向拖'
-            if view['species'] != 'lazy' else '这条懒鱼不挣扎，浮漂处连点三下',
-            'landing': '上鱼！',
-            'finished': '全部钓完了',
-        }.get(view['state'], view['state'])
-        if view['message']:
-            status = f'{status} · {view["message"]}'
-        if view.get('hidden'):
-            status = '桌面已还给你（计时暂停）· 再按 Tab 回到水里'
-        self.status.set(status)
         if view['finished'] and not self.finished_shown:
             self.finished_shown = True
-            self.hint.set('本局结束，按 Esc 退出。')
-            self.button.configure(text='退出（Esc）')
             diag.log(f'fishing finished: caught={view["caught"]}/{view["total"]} '
                      f'elapsed={view["clock"]} casts={view["casts"]} misses={view["misses"]}')
 
@@ -351,8 +277,7 @@ class FishingApp:
             return
         overlay = self.runner.overlay
         overlay.want_hidden = not overlay.want_hidden
-        self.status.set('桌面已还给你（计时暂停）· 再按 Tab 回到水里'
-                        if overlay.want_hidden else '回到水里')
+        diag.log('fishing: 玩家按 Tab，桌面' + ('还给玩家' if overlay.want_hidden else '回到水里'))
 
     def fail(self, error):
         """出错了：先把桌面还回去，再给中文提示；还回去失败就**不退出**。"""

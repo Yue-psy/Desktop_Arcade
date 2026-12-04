@@ -275,6 +275,22 @@ class LayerSurface:
             self.last_frame = frame
         win32gui.UpdateLayeredWindow(self.hwnd, 0, self.point, self.size, self.dc, (0, 0), 0, (0, 0, 255, 1), 2)
 
+    def present_bytes(self, data, size, x=None, y=None):
+        """贴一块**已经预乘过的 BGRA 字节**（省掉 convert+tobytes 的一次全图转换）。
+
+        为什么要这条快捷路径：鱼每换一次摆尾姿态就要重贴一张图，一张 289² 的精灵
+        ``convert('RGBa').tobytes()`` 要 1ms 左右；50 条鱼的摆尾一秒上百次，全都花在
+        这上面了。把转换结果跟着精灵一起缓存，重贴就只剩一次 memmove。
+        """
+        if size != self.size:
+            raise ValueError('present_bytes 不允许改变尺寸')
+        if x is not None:
+            self.point = (x, y)
+        ctypes.memmove(self.bits, data, len(data))
+        self.last_frame = None
+        win32gui.UpdateLayeredWindow(self.hwnd, 0, self.point, self.size, self.dc, (0, 0), 0,
+                                     (0, 0, 255, 1), 2)
+
     def close(self):
         if self.old:
             win32gui.SelectObject(self.dc, self.old)

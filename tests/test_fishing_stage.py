@@ -167,5 +167,60 @@ class HookTests(unittest.TestCase):
         self.assertIs(pool.nearest((1400.0, 880.0)), far)
 
 
+class LaneTests(unittest.TestCase):
+    """三条泳道 + 白窗排斥：图标不许被别的鱼压住。"""
+
+    def test_three_lanes_get_the_weighted_quota(self):
+        pool = make_stage(50)
+        counts = [0, 0, 0]
+        for fish in pool:
+            counts[fish.lane] += 1
+        self.assertEqual(sum(counts), 50)
+        self.assertEqual(counts, [16, 18, 16])               # 权重 0.32/0.36/0.32 的配额
+
+    def test_fish_stay_inside_their_lane(self):
+        pool = make_stage(50)
+        now = 0.0
+        for _ in range(240):
+            now += 1 / 60.0
+            pool.update(now, 1 / 60.0, BOUNDS)
+            for fish in pool:
+                low, high = fish.lane_bounds
+                self.assertGreaterEqual(fish.y, low + fish.half_extent - 1e-6)
+                self.assertLessEqual(fish.y, high - fish.half_extent + 1e-6)
+
+    def test_white_windows_do_not_overlap(self):
+        pool = make_stage(50)
+        now = 0.0
+        for _ in range(300):                 # 5 秒，让排斥收敛
+            now += 1 / 60.0
+            pool.update(now, 1 / 60.0, BOUNDS)
+            for fish in pool:
+                fish.x = min(max(fish.x, 40.0), BOUNDS[2] - 40.0)
+        limit = stage.WINDOW_RADIUS * 2.0 - 6.0    # 留 6px 收敛余量（鱼在往一起游）
+        fishes = list(pool)
+        for index, first in enumerate(fishes):
+            for second in fishes[index + 1:]:
+                if first.lane != second.lane:
+                    continue
+                distance = math.hypot(second.x - first.x, second.y - first.y)
+                self.assertGreaterEqual(distance, limit,
+                                        f'{first.identity} 与 {second.identity} 的白窗叠了')
+
+    def test_lanes_split_the_water_into_thirds(self):
+        pool = make_stage(9)
+        lows = sorted({round(fish.lane_bounds[0], 3) for fish in pool})
+        self.assertEqual(len(lows), 3)
+        band = (BOUNDS[3] - BOUNDS[1]) / 3.0
+        for index in range(1, 3):
+            self.assertAlmostEqual(lows[index] - lows[index - 1], band, places=2)
+
+    def test_every_fish_has_a_tail_phase(self):
+        pool = make_stage(20)
+        for fish in pool:
+            self.assertIn(fish.tail_phase, range(rules.TAIL_PHASES))
+
+
+
 if __name__ == '__main__':
     unittest.main()

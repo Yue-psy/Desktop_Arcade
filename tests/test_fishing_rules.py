@@ -86,17 +86,19 @@ class VarietyTests(unittest.TestCase):
 class CrowdTests(unittest.TestCase):
     """拥挤度：鱼多的时候缩的是体长（占地），体高被白窗钉死不动。"""
 
-    def test_thresholds_are_30_and_60(self):
+    def test_thresholds_shrink_length_only(self):
+        # 图标恒 48px 之后，拥挤度只能在**很挤**的时候才动（>60 ×0.85、>90 ×0.72）：
+        # 再往下收，鱼身就包不住白窗了（见 rules.body_box 的体高下限）。
         self.assertAlmostEqual(rules.crowd_scale(0), 1.0)
-        self.assertAlmostEqual(rules.crowd_scale(30), 1.0)
-        self.assertAlmostEqual(rules.crowd_scale(31), 0.75)
-        self.assertAlmostEqual(rules.crowd_scale(60), 0.75)
-        self.assertAlmostEqual(rules.crowd_scale(61), 0.60)
-        self.assertAlmostEqual(rules.crowd_scale(500), 0.60)
+        self.assertAlmostEqual(rules.crowd_scale(60), 1.0)
+        self.assertAlmostEqual(rules.crowd_scale(61), 0.85)
+        self.assertAlmostEqual(rules.crowd_scale(90), 0.85)
+        self.assertAlmostEqual(rules.crowd_scale(91), 0.72)
+        self.assertAlmostEqual(rules.crowd_scale(500), 0.72)
 
     def test_crowding_shrinks_length_but_not_height(self):
         plain = rules.body_box(rules.GRASS_CARP, 1.0)
-        crowded = rules.body_box(rules.GRASS_CARP, 0.6)
+        crowded = rules.body_box(rules.GRASS_CARP, 0.72)
         self.assertEqual(plain[2], crowded[2])      # 体高不动
         self.assertLess(crowded[1], plain[1])       # 体长缩
         self.assertLess(crowded[0], plain[0])       # 画布跟着缩
@@ -107,15 +109,16 @@ class BodyBoxTests(unittest.TestCase):
 
     def test_white_window_fits_every_variety(self):
         for variety in rules.VARIETIES:
-            for crowd in (1.0, 0.75, 0.6):
+            for crowd in (1.0, 0.85, 0.72):
                 canvas, length, height = rules.body_box(variety, crowd)
-                # WINDOW(62) + 两侧各 4–6px 描边 → 体高至少 70，这里留到 70 + 8
+                # 白窗 54 + 上下各 4px 描边 → 体高至少 62
                 self.assertGreaterEqual(height, rules.WINDOW + 8, f'{variety}@{crowd}')
-                self.assertGreaterEqual(length, rules.WINDOW + 8, f'{variety}@{crowd}')
+                self.assertGreaterEqual(length, rules.WINDOW + 16, f'{variety}@{crowd}')
                 self.assertGreaterEqual(canvas, max(length, height), f'{variety}@{crowd}')
 
-    def test_elongation_order_is_grass_shark_carp_crucian_puffer(self):
-        order = (rules.GRASS_CARP, rules.SHARK, rules.CARP, rules.CRUCIAN, rules.PUFFER)
+    def test_elongation_order_is_shark_grass_carp_crucian_puffer(self):
+        # 所有者这次给的是 2.6 / 2.4 / 1.7 / 1.5 / 1.3：鲨鱼最细长，河豚最圆。
+        order = (rules.SHARK, rules.GRASS_CARP, rules.CARP, rules.CRUCIAN, rules.PUFFER)
         ratios = []
         for variety in order:
             _, length, height = rules.body_box(variety, 1.0)
@@ -418,9 +421,10 @@ class RoundFlowTests(unittest.TestCase):
             now += 0.01
         self.assertTrue(round_.fight.landed)
         round_.update(now)
-        self.assertEqual(round_.state, rules.LANDING)
+        # 拉鱼结束不是「直接进鱼篓」，而是进入上鱼展示（拉上岸 → 战利品卡 → 进篓）
+        self.assertEqual(round_.state, rules.SHOWCASE)
         self.assertIsNotNone(round_.landing_point(now))
-        round_.update(now + rules.LAND_SECONDS + 0.01)
+        round_.update(now + rules.SHOW_TOTAL + 0.01)
         self.assertEqual(round_.state, rules.READY)
         self.assertEqual(len(round_.caught), 1)
 
@@ -457,11 +461,11 @@ class RoundFlowTests(unittest.TestCase):
         for index in range(rules.LAZY_CLICKS):
             round_.press(round_.bobber, now + index * 0.1)
         round_.update(now + 0.4)
-        self.assertEqual(round_.state, rules.LANDING)
-        events = round_.update(now + 0.4 + rules.LAND_SECONDS + 0.01)
+        self.assertEqual(round_.state, rules.SHOWCASE)
+        events = round_.update(now + 0.4 + rules.SHOW_TOTAL + 0.01)
         self.assertIn('caught', events)
         self.assertEqual(round_.state, rules.FINISHED)
-        view = round_.view(now + rules.LAND_SECONDS + 0.5)
+        view = round_.view(now + rules.SHOW_TOTAL + 0.5)
         self.assertTrue(view['finished'])
         self.assertTrue(view['settlement'])
 
@@ -530,7 +534,7 @@ class VarietyRoundTests(unittest.TestCase):
         for index in range(rules.LAZY_CLICKS):
             round_.press(round_.bobber, now + index * 0.1)
         round_.update(now + 0.4)
-        round_.update(now + 0.4 + rules.LAND_SECONDS + 0.01)
+        round_.update(now + 0.4 + rules.SHOW_TOTAL + 0.01)
         self.assertEqual(len(round_.caught), 1)
         self.assertEqual(round_.caught[0]['species'], rules.LAZY)
         self.assertEqual(round_.caught[0]['variety'], rules.PUFFER)
@@ -551,6 +555,239 @@ class VarietyRoundTests(unittest.TestCase):
         self.assertEqual(round_.escape_variety, rules.SHARK)
         self.assertIsNone(round_.fight)
         self.assertEqual(round_.state, rules.READY)
+
+
+class ArrowIsAlwaysVisibleTests(unittest.TestCase):
+    """箭头必须整轮都在：上一版实机截图里玩家找不到箭头，不知道往哪拖。"""
+
+    def test_arrow_shows_through_the_gap(self):
+        fight = rules.Fight(rules.COMMON, ('up', 'down', 'left'), 0.0)
+        gap_at = rules.ARROW_SHOW + rules.ARROW_GAP / 2.0
+        self.assertIsNone(fight.arrow_at(gap_at))            # 空档里不判定
+        state = fight.arrow_state(gap_at)
+        self.assertIsNotNone(state)                          # 但画面上仍然有箭头
+        self.assertFalse(state['hot'])
+        self.assertEqual(state['direction'], 'up')
+
+    def test_arrow_switches_at_the_period_boundary(self):
+        fight = rules.Fight(rules.COMMON, ('up', 'down'), 0.0)
+        state = fight.arrow_state(rules.ARROW_PERIOD + 0.02)
+        self.assertEqual(state['direction'], 'down')
+        self.assertTrue(state['hot'])
+        self.assertEqual(state['next'], 'up')
+
+    def test_last_300ms_turns_warning(self):
+        fight = rules.Fight(rules.COMMON, ('up',), 0.0)
+        self.assertFalse(fight.arrow_state(0.2)['leaving'])
+        self.assertTrue(fight.arrow_state(rules.ARROW_PERIOD - 0.1)['leaving'])
+
+    def test_progress_only_inside_the_judged_window(self):
+        fight = rules.Fight(rules.COMMON, ('up',), 0.0)
+        self.assertAlmostEqual(fight.arrow_state(0.0)['progress'], 1.0)
+        self.assertLess(fight.arrow_state(rules.ARROW_SHOW * 0.5)['progress'], 0.6)
+        self.assertEqual(fight.arrow_state(rules.ARROW_SHOW + 0.1)['progress'], 0.0)
+
+    def test_lazy_fish_never_gets_an_arrow(self):
+        fight = rules.Fight(rules.LAZY, ('up', 'down', 'left'), 0.0, variety=rules.SHARK)
+        self.assertIsNone(fight.arrow_state(0.1))
+        self.assertIsNone(fight.arrow_state(3.0))
+
+    def test_angle_table_covers_all_directions(self):
+        self.assertEqual(set(rules.ARROW_ANGLE), set(rules.DIRECTIONS))
+        self.assertAlmostEqual(rules.ARROW_ANGLE['up'], 0.0)
+        self.assertAlmostEqual(rules.ARROW_ANGLE['right'], 90.0)
+
+
+class MessageKindTests(unittest.TestCase):
+    """提示条的「说的事」与「颜色」：正确＝good、拖错＝bad、脱钩＝escape、上鱼＝catch。"""
+
+    def test_wrong_drag_says_so_with_bad_kind(self):
+        round_ = make_round()
+        now = reach_fight(round_)
+        arrow = round_.fight.arrow_at(now)
+        wrong = {'up': (0, -90), 'down': (0, 90), 'left': (-90, 0), 'right': (90, 0)}[arrow]
+        round_.press((600.0, 700.0), now)
+        round_.drag((600.0 + wrong[0], 700.0 + wrong[1]), now)
+        view = round_.view(now)
+        self.assertEqual(view['message_kind'], 'bad')
+        self.assertIn('方向反了', view['message'])
+        self.assertAlmostEqual(view['tension'], rules.WRONG_TENSION, places=6)
+
+    def test_correct_drag_counts_up(self):
+        round_ = make_round()
+        now = reach_fight(round_)
+        arrow = round_.fight.arrow_at(now)
+        right = {'up': (0, 80), 'down': (0, -80), 'left': (80, 0), 'right': (-80, 0)}[arrow]
+        round_.press((600.0, 700.0), now)
+        round_.drag((600.0 + right[0], 700.0 + right[1]), now)
+        view = round_.view(now)
+        self.assertEqual(view['message_kind'], 'good')
+        self.assertIn('1/3', view['message'])
+
+    def test_bite_escape_and_catch_have_their_own_kinds(self):
+        round_ = make_round(total=3)
+        now = reach_fight(round_, species=rules.LAZY)
+        self.assertEqual(round_.view(now)['message_kind'], 'bite')
+        for index in range(rules.LAZY_CLICKS):
+            round_.press(round_.bobber, now + index * 0.1)
+        round_.update(now + 0.4)
+        round_.update(now + 0.4 + rules.LAND_SECONDS + 0.01)
+        self.assertEqual(round_.view(now + 1.0)['message_kind'], 'catch')
+
+    def test_message_age_is_exposed_for_the_rise_in(self):
+        round_ = make_round()
+        round_.cast((900.0, 716.0), 0.0)
+        self.assertAlmostEqual(round_.view(0.1)['message_age'], 0.1, places=6)
+
+
+
+class LootStatsTests(unittest.TestCase):
+    """战利品卡上的「体长 / 重量」：同一条鱼每次一致，且落在物种区间里。"""
+
+    def test_same_identity_always_gives_the_same_numbers(self):
+        first = rules.loot_stats('C:/Users/x/Desktop/报告.docx', rules.CARP)
+        second = rules.loot_stats('C:/Users/x/Desktop/报告.docx', rules.CARP)
+        self.assertEqual(first, second)
+
+    def test_different_identities_spread_out(self):
+        seen = {rules.loot_stats(f'C:/desktop/图标-{index}.lnk', rules.CRUCIAN)[0]
+                for index in range(40)}
+        self.assertGreater(len(seen), 4)
+
+    def test_every_variety_stays_inside_its_range(self):
+        for variety in rules.VARIETIES:
+            (low_length, high_length), (low_weight, high_weight) = rules.LOOT_RANGE[variety]
+            for index in range(30):
+                length, weight = rules.loot_stats(f'id-{variety}-{index}', variety)
+                self.assertGreaterEqual(length, low_length)
+                self.assertLessEqual(length, high_length)
+                self.assertGreaterEqual(weight, low_weight)
+                self.assertLessEqual(weight, high_weight + 0.05)
+
+    def test_text_reads_like_a_card(self):
+        self.assertEqual(rules.loot_text(62, 2.7), '体长 62 cm · 重量 2.7 kg')
+        self.assertEqual(rules.loot_label(rules.SHARK), '鲨鱼')
+
+
+class ShowcaseTests(unittest.TestCase):
+    """上鱼展示的三段时间轴：拉上岸 → 战利品卡 → 收进鱼篓。"""
+
+    def make(self, now=100.0):
+        catch = {'species': rules.COMMON, 'variety': rules.CARP, 'identity': 'fish-7'}
+        return rules.Showcase(catch, now, (600.0, 740.0), (520.0, 486.0), (1811.0, 951.0))
+
+    def test_three_phases_in_order(self):
+        show = self.make()
+        self.assertEqual(show.phase(100.0), 'land')
+        self.assertEqual(show.phase(100.0 + rules.SHOW_LAND + 0.01), 'card')
+        self.assertEqual(show.phase(100.0 + rules.SHOW_LAND + rules.SHOW_CARD + 0.01), 'pack')
+        self.assertEqual(show.phase(100.0 + rules.SHOW_TOTAL + 0.01), 'done')
+        self.assertTrue(show.done(100.0 + rules.SHOW_TOTAL + 0.01))
+
+    def test_the_fish_leaves_the_water_and_ends_on_the_deck(self):
+        show = self.make()
+        start = show.point(100.0)
+        self.assertAlmostEqual(start[0], 600.0, delta=24.0)
+        self.assertAlmostEqual(start[1], 740.0, delta=2.0)
+        # 空中是抛物线：中点明显高过两端
+        middle = show.land_point(100.0 + rules.SHOW_LAND * 0.5)
+        self.assertLess(middle[1], 700.0)
+        landed = show.point(100.0 + rules.SHOW_LAND + 0.01)
+        self.assertAlmostEqual(landed[0], 520.0, delta=0.5)
+        self.assertAlmostEqual(landed[1], 486.0, delta=0.5)
+
+    def test_tail_sways_from_side_to_side_on_the_way_up(self):
+        show = self.make()
+        sides = {show.land_mirror(100.0 + rules.SHOW_LAND * step / 12.0) for step in range(12)}
+        self.assertEqual(sides, {True, False})
+        xs = [show.land_point(100.0 + rules.SHOW_LAND * step / 12.0)[0] for step in range(12)]
+        self.assertGreater(max(xs) - min(xs), 8.0)
+
+    def test_card_appears_fast_and_fades_out_before_the_basket(self):
+        show = self.make()
+        start = 100.0 + rules.SHOW_LAND
+        self.assertAlmostEqual(show.card_scale(start), 0.94, places=3)
+        self.assertAlmostEqual(show.card_scale(start + 0.2), 1.0, places=2)
+        self.assertAlmostEqual(show.card_rise(start), 24.0, places=3)
+        self.assertAlmostEqual(show.card_rise(start + 0.3), 0.0, places=3)
+        self.assertEqual(show.card_alpha(start + 0.5), 1.0)
+        self.assertAlmostEqual(show.card_alpha(start + rules.SHOW_CARD + rules.SHOW_FADE / 2.0),
+                               0.5, places=2)
+
+    def test_skip_is_blocked_right_after_the_button_that_landed_the_fish(self):
+        show = self.make()
+        start = 100.0 + rules.SHOW_LAND
+        self.assertFalse(show.skippable(start + 0.05))
+        self.assertFalse(show.skip(start + 0.05))
+        self.assertTrue(show.skippable(start + rules.SHOW_SKIP_AFTER + 0.01))
+        self.assertTrue(show.skip(start + rules.SHOW_SKIP_AFTER + 0.05))
+        # 跳过之后立刻进入进篓段，但淡出仍然有 160ms
+        moment = start + rules.SHOW_SKIP_AFTER + 0.05
+        self.assertEqual(show.phase(moment), 'pack')
+        self.assertAlmostEqual(show.card_alpha(moment), 1.0, places=3)
+        self.assertLess(show.card_alpha(moment + rules.SHOW_FADE), 0.01)
+
+    def test_the_fish_flies_into_the_basket_at_the_end(self):
+        show = self.make()
+        middle = show.pack_point(100.0 + rules.SHOW_TOTAL - rules.SHOW_PACK * 0.5)
+        self.assertGreater(middle[0], 520.0)          # 已经离开栈桥
+        self.assertLess(middle[0], 1811.0)
+        end = show.pack_point(100.0 + rules.SHOW_TOTAL)
+        self.assertAlmostEqual(end[0], 1811.0, places=3)
+        self.assertAlmostEqual(end[1], 951.0, places=3)
+
+    def test_shift_moves_the_whole_timeline(self):
+        show = self.make()
+        show.shift(30.0)
+        # 暂停 30 秒：恢复后「才走到拉上岸段」，不会因为暂停就直接跳到收尾
+        self.assertEqual(show.phase(100.0 + 30.0 + rules.SHOW_LAND * 0.5), 'land')
+        self.assertEqual(show.phase(100.0 + 30.0 + rules.SHOW_LAND + 0.01), 'card')
+
+
+class ShowcaseRoundTests(unittest.TestCase):
+    def test_catch_only_counts_after_the_showcase_finishes(self):
+        round_ = make_round(total=3)
+        now = reach_fight(round_, species=rules.LAZY, variety=rules.SHARK)
+        for index in range(rules.LAZY_CLICKS):
+            round_.press(round_.bobber, now + index * 0.1)
+        landed_at = now + 0.4
+        round_.update(landed_at)
+        self.assertEqual(round_.state, rules.SHOWCASE)
+        self.assertEqual(len(round_.caught), 0)          # 卡片还在放，不计入
+        view = round_.view(landed_at + 0.1)
+        self.assertEqual(view['showcase'], 'land')
+        self.assertEqual(view['showcase_variety'], rules.SHARK)
+        round_.update(landed_at + rules.SHOW_TOTAL + 0.01)
+        self.assertEqual(len(round_.caught), 1)
+        self.assertEqual(round_.state, rules.READY)
+
+    def test_showcase_blocks_casting_and_freezes_the_arrow(self):
+        round_ = make_round(total=3)
+        now = reach_fight(round_)
+        arrow = round_.fight.arrow_at(now)
+        drag = {'up': (0, 80), 'down': (0, -80), 'left': (80, 0), 'right': (-80, 0)}[arrow]
+        for _ in range(rules.SEGMENTS):
+            round_.press((600.0, 700.0), now)
+            round_.drag((600.0 + drag[0], 700.0 + drag[1]), now)
+            now += 0.01
+        round_.update(now)
+        self.assertEqual(round_.state, rules.SHOWCASE)
+        self.assertFalse(round_.can_cast())               # 展示期间不能再甩杆
+        self.assertIsNone(round_.view(now + 0.05)['arrow'])
+
+    def test_skip_showcase_shortens_the_card(self):
+        round_ = make_round(total=3)
+        now = reach_fight(round_, species=rules.LAZY)
+        for index in range(rules.LAZY_CLICKS):
+            round_.press(round_.bobber, now + index * 0.1)
+        landed_at = now + 0.4
+        round_.update(landed_at)
+        self.assertFalse(round_.skip_showcase(landed_at))          # 拉上岸段不给跳
+        card_at = landed_at + rules.SHOW_LAND + rules.SHOW_SKIP_AFTER + 0.02
+        round_.update(card_at)
+        self.assertTrue(round_.skip_showcase(card_at))
+        round_.update(card_at + rules.SHOW_PACK + 0.02)
+        self.assertEqual(len(round_.caught), 1)
 
 
 if __name__ == '__main__':

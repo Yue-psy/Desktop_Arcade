@@ -13,7 +13,9 @@ from __future__ import annotations
 import math
 import random
 
-from PIL import Image, ImageDraw, ImageFont, ImageFilter
+from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageFilter
+
+from ... import config
 
 # 配色（都在一处，换风格只改这里）
 SKY_FALLBACK = ((104, 156, 190), (58, 96, 128))
@@ -21,6 +23,8 @@ WATER_BLUE = (18, 74, 112)
 WATER_DEEP = (6, 26, 44)
 # 水面附近的水色：水面条（每帧重画）和底图的水下第一层都用它，两者之间不会有色差缝。
 SURFACE_WATER = (46, 108, 146)
+# 三段明度：浅滩 / 中层 / 深沟。三者要拉得开，否则水下是一块平板。
+SHALLOW_WATER = (30, 104, 148)
 SHAFT = (188, 232, 255)
 FOAM = (226, 246, 255)
 WOOD = (96, 66, 44)
@@ -78,21 +82,32 @@ def darken(image, factor):
 
 # --------------------------------------------------------------------------- 场景
 class Scene:
-    """一整张静态底图 + 后续要用的几何（鱼竿支点、鱼篓、水线）。"""
+    """一整张静态底图 + 后续要用的几何（渔夫、鱼篓、上岸落点、水线）。"""
 
-    def __init__(self, image, width, height, water_y, rod_pivot, basket, pier):
+    def __init__(self, image, width, height, water_y, basket, pier, angler,
+                 basket_image=None, basket_origin=(0, 0), deck_point=(0.0, 0.0)):
         self.image = image
         self.width = width
         self.height = height
         self.water_y = water_y
-        self.rod_pivot = rod_pivot
         self.basket = basket
         self.pier = pier
+        self.angler = angler
+        # 鱼篓单独一层（要能做 3px 挤压回弹），所以它**不**画进静态底图。
+        self.basket_image = basket_image
+        self.basket_origin = basket_origin
+        # 鱼被拉上岸之后落在栈桥的哪个点上
+        self.deck_point = deck_point
+
+    @property
+    def rod_tip(self):
+        """静止状态下立绘的竿尖（鱼线从这里发出）。"""
+        return self.angler.tip(0.0)
 
     @property
     def water_bounds(self):
-        """水下可游区域（鱼的中心不会越界）。"""
-        return (0.0, float(self.water_y) + 6.0, float(self.width), float(self.height) - 6.0)
+        """水下可游区域：水面到工作区底边，整片水都给鱼（不再只用水带那一条）。"""
+        return (0.0, float(self.water_y) + 10.0, float(self.width), float(self.height) - 6.0)
 
 
 def build_scene(wallpaper, width, height, rng=None):
@@ -106,11 +121,13 @@ def build_scene(wallpaper, width, height, rng=None):
     image = sky.copy()
     _paint_water(image, sky, width, height, water_y, rng)
     pier_box = _paint_pier(image, width, height, water_y)
-    rod_pivot = _paint_fisherman(image, width, water_y, pier_box)
-    basket = _paint_basket(image, width, height)
+    angler = _paint_angler(height, pier_box)
+    basket_image, basket_origin, basket = _make_basket(width, height)
     _paint_reflection(image, width, height, water_y, pier_box)
     _paint_vignette(image, width, height)
-    return Scene(image, width, height, water_y, rod_pivot, basket, pier_box)
+    return Scene(image, width, height, water_y, basket, pier_box, angler,
+                 basket_image=basket_image, basket_origin=basket_origin,
+                 deck_point=_deck_landing(pier_box))
 
 
 def _sky(wallpaper, width, height):
@@ -134,20 +151,42 @@ def _sky(wallpaper, width, height):
 
 
 def _paint_water(image, sky, width, height, water_y, rng):
-    """水下：壁纸压暗 + 蓝色叠加 + 越深越暗 + 光柱 + 水面波纹 + 气泡。"""
+    """水下：壁纸压暗 + 三段明度 + 光柱 + 焦散 + 波纹 + 静态气泡 + 底部暗场。
+
+    「三段明度」是这一版的重点：只做一条从浅到深的渐变，水下看起来像一块平板；
+    分成浅滩（亮、偏青）、中层（标准水蓝）、深沟（几乎接近墨蓝）三段，中间用
+    40px 左右的过渡，才有「往里走会变深」的层次感。
+    """
     if water_y >= height:
         return
     region = sky.crop((0, water_y, width, height))
-    region = darken(region, 0.52)
+    region = darken(region, 0.55)
     blue = Image.new('RGB', region.size, WATER_BLUE)
-    region = Image.blend(region, blue, 0.46)
-    # 越往下越暗：一条竖直渐变蒙版。
-    depth = Image.new('L', (1, region.height))
-    for y in range(region.height):
-        ratio = y / max(1, region.height - 1)
-        depth.putpixel((0, y), int(30 + 120 * ratio ** 0.9))
-    deep = Image.new('RGB', region.size, WATER_DEEP)
-    region = Image.composite(deep, region, depth.resize(region.size, Image.Resampling.BILINEAR))
+    region = Image.blend(region, blue, 0.42)
+    span = max(1, region.height - 1)
+
+    # 三段：每段一种水色 + 一个 40px 的软过渡。比例是实测调出来的 —— 浅滩别太厚，
+    # 否则鱼一出生就站在亮区边缘，看起来像浮在水面。
+    for start, stop, color, strength in (
+            (0.00, 0.28, SHALLOW_WATER, 0.46),
+            (0.22, 0.74, WATER_BLUE, 0.48),
+            (0.66, 1.00, WATER_DEEP, 0.62)):
+        band = Image.new('RGB', region.size, color)
+        mask = Image.new('L', (1, region.height))
+        ramp = 0.14
+        for y in range(region.height):
+            ratio = y / span
+            if ratio < start - ramp or ratio > stop + ramp:
+                value = 0.0
+            elif ratio < start + ramp:
+                value = (ratio - (start - ramp)) / (2 * ramp)
+            elif ratio > stop - ramp:
+                value = ((stop + ramp) - ratio) / (2 * ramp)
+            else:
+                value = 1.0
+            mask.putpixel((0, y), int(255 * strength * max(0.0, min(1.0, value))))
+        region = Image.composite(band, region, mask.resize(region.size, Image.Resampling.BILINEAR))
+
     image.paste(region, (0, water_y))
 
     # 水面雾化：水下最上面一段统一成 SURFACE_WATER，再往下渐隐回「壁纸透出来的水」。
@@ -164,50 +203,78 @@ def _paint_water(image, sky, width, height, water_y, rng):
 
     overlay = Image.new('RGBA', (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
-    # 光柱：从水面斜插进水里。窄、多、淡 —— 宽叶片会变成「舞台追光」，不像水下。
-    depth_span = (height - water_y) * 0.72
-    for _ in range(9):
-        start = rng.uniform(-0.05, 1.0) * width
-        span = rng.uniform(0.018, 0.055) * width
-        slant = rng.uniform(0.18, 0.42) * depth_span
-        for step in range(8):
-            ratio = step / 7.0
-            alpha = int(15 * (1 - ratio) ** 1.6)
+    # 光柱：5 道，宽 60–140px，从水面斜插下去。宽叶片 + 低透明度才像水下散射，
+    # 又窄又亮的那种是「舞台追光」。摆动在 overlay 的 shafts 层里做，这里画静止底。
+    depth_span = (height - water_y) * 0.82
+    for index in range(5):
+        start = (index + 0.5) / 5.0 * width + rng.uniform(-0.06, 0.06) * width
+        span = rng.uniform(60.0, 140.0)
+        slant = rng.uniform(0.20, 0.46) * depth_span
+        for step in range(10):
+            ratio = step / 9.0
+            alpha = int(23 * (1 - ratio) ** 1.5)
             if alpha <= 0:
                 continue
             offset = slant * ratio
             top_y = water_y + ratio * depth_span
-            bottom_y = water_y + (ratio + 1 / 8) * depth_span
+            bottom_y = water_y + (ratio + 1 / 9) * depth_span
             draw.polygon(
                 [(start + offset, top_y),
                  (start + offset + span, top_y),
-                 (start + offset + span * 1.25, bottom_y),
-                 (start + offset + span * 0.25, bottom_y)],
+                 (start + offset + span * 1.30, bottom_y),
+                 (start + offset + span * 0.24, bottom_y)],
                 fill=SHAFT + (alpha,),
             )
-    overlay = overlay.filter(ImageFilter.GaussianBlur(2.4))
+    overlay = overlay.filter(ImageFilter.GaussianBlur(3.2))
     image.paste(Image.alpha_composite(image.convert('RGBA'), overlay).convert('RGB'), (0, 0))
 
     draw = ImageDraw.Draw(image, 'RGBA')
+    # 焦散纹理：水面下方 80px 内的一层网状亮线。静态的（每帧重画这一带要 2ms 以上），
+    # 但它和水面高光、气泡叠在一起，「水是通的」这层观感就有了。
+    caustic_span = min(80, max(24, (height - water_y) // 5))
+    for _ in range(int(width / 26)):
+        base_x = rng.uniform(-40, width)
+        base_y = water_y + rng.uniform(4, caustic_span)
+        points = []
+        for step in range(6):
+            x = base_x + step * 13.0
+            y = base_y + math.sin(step * 1.5 + base_x * 0.02) * 4.2
+            points.append((x, y))
+        draw.line(points, fill=(226, 248, 255, rng.randint(12, 30)), width=1)
     # 水面波纹：几条几乎水平的细线，越深越稀。
     for _ in range(26):
         y = water_y + int(abs(rng.gauss(0, 0.36)) * (height - water_y)) + 4
         if y >= height - 2:
             continue
         x0 = rng.uniform(0, width * 0.8)
-        span = rng.uniform(0.06, 0.22) * width
-        draw.line([(x0, y), (x0 + span, y)], fill=FOAM + (rng.randint(10, 26),), width=1)
-    # 静态气泡：小的空心圈，给水下一点空气感。
-    for _ in range(int(width * height / 52000)):
+        span_px = rng.uniform(0.06, 0.22) * width
+        draw.line([(x0, y), (x0 + span_px, y)], fill=FOAM + (rng.randint(10, 26),), width=1)
+    # 静态气泡：小的空心圈，给水下一点空气感（会动的气泡在 overlay 的 bubbles 层）。
+    for _ in range(int(width * height / 62000)):
         x = rng.uniform(6, width - 6)
         y = rng.uniform(water_y + 16, height - 6)
         radius = rng.uniform(1.2, 3.4)
         draw.ellipse((x - radius, y - radius, x + radius, y + radius),
                      outline=(190, 232, 255, rng.randint(26, 60)), width=1)
 
+    # 底部暗场：最下面 18% 压到近墨色，让「沟底」有分量，也把鱼托起来。
+    bottom = Image.new('RGBA', (width, height - water_y), (0, 0, 0, 0))
+    bottom_draw = ImageDraw.Draw(bottom)
+    fade_from = int((height - water_y) * 0.80)
+    total = max(1, (height - water_y) - fade_from)
+    for index, y in enumerate(range(fade_from, height - water_y)):
+        alpha = int(150 * (index / total) ** 1.3)
+        bottom_draw.line([(0, y), (width, y)], fill=WATER_DEEP + (alpha,))
+    image.paste(Image.alpha_composite(image.crop((0, water_y, width, height)).convert('RGBA'),
+                                      bottom).convert('RGB'), (0, water_y))
+
 
 def _paint_pier(image, width, height, water_y):
-    """左侧木质栈桥：桥面木板 + 立柱 + 栏杆。返回桥面矩形。"""
+    """左侧木质栈桥：桥面木板 + 立柱 + 栏杆 + 桥头缆绳。返回桥面矩形。
+
+    栏杆只铺到桥面的 74%：桥头留一小块没有栏杆的平台，人站在那儿甩杆，
+    腿就不会「压在横栏上」（上一版就是这个问题）。
+    """
     deck_top = water_y - PIER_DECK
     pier_width = int(width * PIER_WIDTH_RATIO)
     # 图层顶端要留出栏杆的高度：栏杆画在桥面**上方**，图层从桥面起就会被裁掉。
@@ -226,77 +293,214 @@ def _paint_pier(image, width, height, water_y):
         draw.line((x, origin, x, origin + deck_height), fill=WOOD_LINE + (170,), width=1)
     draw.line((0, origin + deck_height, pier_width, origin + deck_height), fill=WOOD_DARK + (255,), width=3)
     draw.line((0, origin + 2, pier_width, origin + 2), fill=(188, 150, 108, 220), width=2)
+    # 木板接缝（竖向的窄缝 + 钉子）：有接缝才看得出是一块块板拼的
+    for x in range(0, pier_width, plank):
+        draw.line((x, origin + 3, x, origin + deck_height - 2), fill=WOOD_LINE + (200,), width=2)
+        for nail in (origin + 6, origin + deck_height - 5):
+            draw.ellipse((x + 4, nail, x + 7, nail + 3), fill=WOOD_DARK + (210,))
     # 木纹（固定种子：同一块桥面每次画出来一样，截图对比才稳定）
     grain = random.Random(0x776F6F64)
     for _ in range(pier_width // 14):
         x = grain.uniform(0, pier_width)
         draw.line((x, origin + 4, x, origin + deck_height - 4), fill=WOOD + (70,), width=1)
-    # 立柱：桥面下方插进水里的两根粗柱子
+    # 立柱：桥面下方插进水里的两根粗柱子（入水处加一圈水花压暗）
     for x in (int(pier_width * 0.22), int(pier_width * 0.82)):
         post_width = max(10, pier_width // 26)
         draw.rectangle((x - post_width // 2, origin + deck_height, x + post_width // 2,
                         water_y - layer_top + 46), fill=WOOD_DARK + (255,))
         draw.rectangle((x - post_width // 2 + 2, origin + deck_height, x - post_width // 2 + 4,
                         water_y - layer_top + 40), fill=(120, 88, 60, 160))
-    # 栏杆：两根横杆 + 三根立柱
+        water_local = water_y - layer_top
+        draw.line((x - post_width, water_local, x + post_width, water_local),
+                  fill=(198, 236, 255, 110), width=2)
+    # 栏杆：两根横杆 + 三根立柱（只铺到 74%）
+    rail_right = int(pier_width * 0.74)
     rail_top = origin - PIER_RAIL
     for y in (rail_top, rail_top + 34):
-        draw.rectangle((0, y, pier_width - 6, y + 7), fill=WOOD + (255,))
-        draw.line((0, y, pier_width - 6, y), fill=(178, 132, 88, 200), width=1)
-    for x in (4, int(pier_width * 0.5), pier_width - 14):
+        draw.rectangle((0, y, rail_right, y + 7), fill=WOOD + (255,))
+        draw.line((0, y, rail_right, y), fill=(178, 132, 88, 200), width=1)
+    for x in (4, int(rail_right * 0.52), rail_right - 12):
         draw.rectangle((x, rail_top, x + 8, origin), fill=WOOD_DARK + (255,))
+    # 桥头缆绳：系在桥面最外端的木桩上，垂进水里（水面以下那一截画暗一点）
+    rope_top = water_y - pier_width * 0.02 - layer_top
+    rope = []
+    for step in range(22):
+        ratio = step / 21.0
+        x = pier_width - 10 - ratio * pier_width * 0.05
+        y = origin + 4 + ratio * (water_y - layer_top - origin + 40) \
+            + math.sin(ratio * math.pi * 0.8) * 5.0
+        rope.append((x, y))
+    draw.line(rope[:12], fill=(196, 166, 118, 235), width=3, joint='curve')
+    draw.line(rope[11:], fill=(96, 78, 56, 165), width=3, joint='curve')
+    draw.ellipse((rope[0][0] - 4, rope[0][1] - 4, rope[0][0] + 4, rope[0][1] + 4),
+                 fill=(214, 188, 140, 255))
+    draw.rectangle((rope[0][0] - 3, origin - 4, rope[0][0] + 3, origin + 6),
+                   fill=WOOD_DARK + (255,))
     image.paste(Image.alpha_composite(image.crop((0, layer_top, pier_width, height)).convert('RGBA'), layer),
                 (0, layer_top))
     return (0, deck_top, pier_width, deck_top + deck_height)
 
 
-def _paint_fisherman(image, width, water_y, pier_box):
-    """栈桥上的甩杆小人（剪影）。返回肩/手的支点 —— 鱼竿从这里转。"""
-    pier_right = pier_box[2]
-    feet = water_y - PIER_DECK - 2
-    fx = min(pier_right - 26, max(60, int(pier_right * 0.62)))
-    height = max(96, min(150, int(width * 0.075)))
-    head_r = height * 0.115
-    hip_y = feet - height * 0.46
-    shoulder_y = feet - height * 0.84
-    layer = Image.new('RGBA', (width, feet + 8), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(layer)
-
-    # 腿：两条略微分开的粗线（前腿迈出去一点，看起来是在用力）
-    for offset, lean in ((-height * 0.10, -0.06), (height * 0.10, 0.10)):
-        draw.line([(fx + offset * 0.3, hip_y), (fx + offset, feet)],
-                  fill=SILHOUETTE + (255,), width=max(6, int(height * 0.075)))
-    # 身体：上宽下窄的梯形 + 圆肩
-    draw.polygon([(fx - height * 0.13, shoulder_y), (fx + height * 0.13, shoulder_y),
-                  (fx + height * 0.10, hip_y + 4), (fx - height * 0.10, hip_y + 4)],
-                 fill=SILHOUETTE + (255,))
-    draw.ellipse((fx - height * 0.15, shoulder_y - height * 0.06,
-                  fx + height * 0.15, shoulder_y + height * 0.10), fill=SILHOUETTE + (255,))
-    # 头 + 帽子
-    draw.ellipse((fx - head_r, shoulder_y - height * 0.20 - head_r,
-                  fx + head_r, shoulder_y - height * 0.20 + head_r), fill=SILHOUETTE + (255,))
-    draw.pieslice((fx - head_r * 1.05, shoulder_y - height * 0.24 - head_r * 1.1,
-                   fx + head_r * 1.05, shoulder_y - height * 0.24 + head_r * 0.9),
-                  180, 360, fill=SILHOUETTE + (255,))
-    draw.rectangle((fx + head_r * 0.2, shoulder_y - height * 0.235 - head_r * 0.2,
-                    fx + head_r * 1.9, shoulder_y - height * 0.235 + head_r * 0.16),
-                   fill=SILHOUETTE + (255,))
-    # 持竿的手臂：从肩到支点
-    pivot = (fx + height * 0.26, shoulder_y + height * 0.02)
-    draw.line([(fx + height * 0.06, shoulder_y + height * 0.02), pivot],
-              fill=SILHOUETTE + (255,), width=max(5, int(height * 0.062)))
-    draw.ellipse((pivot[0] - 4, pivot[1] - 4, pivot[0] + 4, pivot[1] + 4), fill=SILHOUETTE + (255,))
-    # 边缘光：右上角一层极淡的冷色，把剪影从壁纸上「拔」出来
-    rim = layer.filter(ImageFilter.GaussianBlur(1.6))
-    rim.putalpha(rim.getchannel('A').point(lambda value: value // 5))
-    layer = Image.alpha_composite(layer, rim)
-    image.paste(Image.alpha_composite(image.crop((0, 0, width, feet + 8)).convert('RGBA'), layer),
-                (0, 0))
-    return (round(pivot[0], 1), round(pivot[1], 1))
+# --------------------------------------------------------------------------- 渔夫
+# 立绘：所有者提供的 ``assets/angler.png``（738×1340，RGBA，比例 0.551）。
+# 内容是他本人改的卡通钓鱼佬 —— 米色宽檐渔夫帽、黑框方眼镜、深蓝连帽卫衣 + 卡其
+# 多口袋马甲、深灰工装裤、墨绿雨靴，**双手已经握着一根竿**（竿身从身前向右上 25°）。
+#
+# 三条硬要求（所有者原话）：
+#   * 脚底踩在**栈桥木板**上，不是栏杆上；站在靠右的一段，给鱼线留出空间；
+#   * 落位时整体乘一层日落暖调（multiply ``#FFD9B0``、15%），否则人像贴纸一样浮着；
+#   * 立绘自带鱼竿，**不要再画一根程序竿**，鱼线一律从立绘的竿尖发出。
+ANGLER_HEIGHT_RATIO = 0.20          # 立绘高度 = 工作区高度 × 0.20（1920×1032 → 约 206px）
+ANGLER_ASPECT = 738.0 / 1340.0      # 素材原始宽高比（宽 = 高 × 该值）
+ANGLER_TINT = (255, 217, 176)       # 日落暖调（multiply）
+ANGLER_TINT_ALPHA = 0.15
+# 倾斜档位：整张立绘只在 ±8° 以内倾。**不要整体旋转去瞄准目标**（转到 90° 会变成
+# 一个歪着站的人）；瞄准感由鱼线的弧度和「提竿」的 4px 上抬给。
+ANGLER_LEANS = (-8.0, -4.0, 0.0, 4.0, 8.0)
+ANGLER_PAD = 26                     # 旋转用的透明外扩（±8° 下 20px 就够）
+ANGLER_LIFT = 4.0                   # 每次甩竿上移 4px 再落回（提竿）
+ANGLER_X_RATIO = 0.62               # 脚底中心落在栈桥宽度的这个位置
 
 
-def _paint_basket(image, width, height):
-    """右下角鱼篓：上宽下窄的竹篓 + 篓口 + 编织斜纹。返回上鱼弧线的终点。"""
+class Angler:
+    """栈桥上的钓鱼佬：一张立绘 + 几个预渲染的倾斜档。
+
+    和上一版（火柴人上半身单独一层、腿画在底图里）的区别：立绘是一个整体，**腿也在
+    里面**，所以只能整张倾斜 —— 于是档位预渲染（±8° 五档），甩杆时挑最近的一档贴上去。
+    成本是五次贴图，不是每帧转一张 700×1300 的图（那要 15ms）。
+    """
+
+    def __init__(self, frames, origin, feet_local, tip_local, height):
+        self.frames = frames                # {倾角: RGBA 图}（同一尺寸）
+        self.origin = origin                # 画布左上角在画面里的坐标（所有档位相同）
+        self.feet_local = feet_local        # 脚底中心在**画布内**的坐标（旋转中心）
+        self.tip_local = tip_local          # 竿尖在**画布内**的坐标（未倾斜时）
+        self.height = height
+
+    def bucket(self, lean):
+        return min(self.frames, key=lambda value: abs(value - lean))
+
+    def image_for(self, lean):
+        return self.frames[self.bucket(lean)]
+
+    def tip(self, lean=0.0, lift=0.0):
+        """竿尖在画面里的坐标（跟着档位绕脚底转，再减去提竿/呼吸的位移）。
+
+        用**实际贴上去那一档**的角度算，而不是请求值：两者最多差 4°，但鱼线只要差 4px
+        就会看到「线没接在竿尖上」。
+        """
+        angle = self.bucket(lean)
+        radians = math.radians(angle)
+        dx = self.tip_local[0] - self.feet_local[0]
+        dy = self.tip_local[1] - self.feet_local[1]
+        x = self.feet_local[0] + dx * math.cos(radians) - dy * math.sin(radians)
+        y = self.feet_local[1] + dx * math.sin(radians) + dy * math.cos(radians)
+        return (self.origin[0] + x, self.origin[1] + y - float(lift))
+
+
+def _portrait(height):
+    """读立绘、缩到指定高度、乘一层日落暖调。读不到返回 ``None``（走兜底剪影）。"""
+    try:
+        with Image.open(config.ASSETS / 'angler.png') as source:
+            image = source.convert('RGBA')
+    except (OSError, ValueError):
+        return None
+    height = max(40, int(round(height)))
+    width = max(1, int(round(height * ANGLER_ASPECT)))
+    image = image.resize((width, height), Image.Resampling.LANCZOS)
+    # 暖调：multiply 会让暗部也偏橙，正好是逆光/夕阳下的人的观感；再按 15% 混回来，
+    # 保留原本的配色（不然卫衣会变成土黄）。
+    warm = ImageChops.multiply(image.convert('RGB'), Image.new('RGB', image.size, ANGLER_TINT))
+    blended = Image.blend(image.convert('RGB'), warm, ANGLER_TINT_ALPHA)
+    blended.putalpha(image.getchannel('A'))
+    return blended
+
+
+def _silhouette(height):
+    """立绘读不到时的兜底：不崩、也还是个「有体积的人」（帽子/肩/腿/靴）。"""
+    width = max(40, int(round(height * ANGLER_ASPECT)))
+    frame = Image.new('RGBA', (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(frame)
+    ink = SILHOUETTE + (255,)
+    cx = width / 2.0
+    shoulder = height * 0.42
+    draw.polygon([(cx - width * 0.10, height * 0.44), (cx - width * 0.22, shoulder),
+                  (cx - width * 0.16, height * 0.30), (cx + width * 0.16, height * 0.30),
+                  (cx + width * 0.22, shoulder), (cx + width * 0.10, height * 0.44)], fill=ink)
+    draw.ellipse((cx - width * 0.13, height * 0.16, cx + width * 0.13, height * 0.36), fill=ink)
+    draw.rectangle((cx - width * 0.30, height * 0.17, cx + width * 0.34, height * 0.22), fill=ink)
+    draw.line([(cx - width * 0.09, height * 0.44), (cx - width * 0.13, height * 0.90)],
+              fill=ink, width=max(6, int(height * 0.09)))
+    draw.line([(cx + width * 0.06, height * 0.44), (cx + width * 0.14, height * 0.90)],
+              fill=ink, width=max(6, int(height * 0.09)))
+    # 竿：一条从手向右上伸的斜线，竿尖刻意落在画布右上角附近（与立绘一致）
+    draw.line([(cx + width * 0.12, height * 0.44), (width * 0.98, height * 0.03)],
+              fill=ink, width=3)
+    return frame
+
+
+def _rod_tip(canvas):
+    """竿尖 = **最靠右**那一列里最上面的那个不透明像素。
+
+    所有者给的规则是「最上面一行里最靠右的点」，但在这张立绘上那一条会落在**帽顶**
+    （y=0 那一行只有 x 198–234 有像素，是帽冠；竿尖其实在 y≈13、x=737）。所以这里按
+    同一个意图换了个更稳的判据：竿是整个画面最靠右的东西，取它所在那一列的最上点，
+    必然落在竿尖上，而且对「帽子比竿高一点」的素材都成立。
+    """
+    alpha = canvas.getchannel('A')
+    width, height = canvas.size
+    data = alpha.tobytes()
+    for x in range(width - 1, -1, -1):
+        column = data[x::width]
+        for y, value in enumerate(column):
+            if value > 40:
+                return (float(x), float(y))
+    return (float(width - 1), 0.0)
+
+
+def _build_angler(height, feet):
+    """把立绘（或兜底剪影）做成 :class:`Angler`：外扩 + 五档预渲染 + 竿尖。"""
+    image = _portrait(height) or _silhouette(height)
+    pad = ANGLER_PAD
+    canvas = Image.new('RGBA', (image.width + 2 * pad, image.height + 2 * pad), (0, 0, 0, 0))
+    canvas.alpha_composite(image, (pad, pad))
+    # 脚底中心：立绘的底边中点（画里有两只靴子，取中点等同两脚之间）
+    feet_local = (pad + image.width / 2.0, pad + image.height)
+    frames = {}
+    for lean in ANGLER_LEANS:
+        if lean:
+            frames[lean] = canvas.rotate(-float(lean), resample=Image.Resampling.BICUBIC,
+                                         center=feet_local)
+        else:
+            frames[lean] = canvas
+    origin = (round(feet[0] - feet_local[0]), round(feet[1] - feet_local[1]))
+    return Angler(frames, origin, feet_local, _rod_tip(canvas), image.height)
+
+
+def _paint_angler(height, pier_box):
+    """把渔夫「站」到栈桥上：脚底压在最上面那块木板的顶面（``deck_top + 8``）。
+
+    他**不进静态底图** —— 甩杆要倾斜、呼吸要浮动，都得能单独动。所以这里只算位置，
+    真正的像素由 ``overlay`` 的 ``angler`` 层贴上去。
+    """
+    figure = max(120, int(round(height * ANGLER_HEIGHT_RATIO)))
+    feet_x = pier_box[2] * ANGLER_X_RATIO
+    feet_y = pier_box[1] + 8                 # 桥面木板厚 22，站在板面上
+    return _build_angler(figure, (feet_x, feet_y))
+
+
+def _deck_landing(pier_box):
+    """鱼被拉上岸之后落在哪：桥头（靠右、没有栏杆的那段平台），给渔夫右边留空。"""
+    return (round(pier_box[2] * 0.90), round(pier_box[1] + 14))
+
+
+def _make_basket(width, height):
+    """右下角鱼篓：上宽下窄的竹篓 + 篓口 + 编织斜纹。
+
+    返回 ``(图, 左上角坐标, 篓口中心)``。**不再画进静态底图** —— 收鱼进篓时鱼篓要做一个
+    3px 的挤压回弹，那必须是一层能单独换图的窗口。代价是它拿不到底图上的暗角，所以这里
+    手动按暗角的强度（右下角约 0.72）压一下，换过去才不会突然变亮。
+    """
     box = max(64, min(104, int(width * 0.055)))
     right = width - max(24, int(width * 0.03))
     bottom = height - max(16, int(height * 0.02))
@@ -319,9 +523,12 @@ def _paint_basket(image, width, height):
                  fill=BASKET_LIGHT + (255,), outline=BASKET_DARK + (255,), width=2)
     draw.ellipse((dx + box * 0.10, dy + box * 0.12, dx + box * 0.90, dy + box * 0.26),
                  fill=(30, 20, 14, 210))
-    image.paste(Image.alpha_composite(image.crop((left - 12, top - 12, right + 12, bottom + 12)).convert('RGBA'), layer),
-                (left - 12, top - 12))
-    return (round((left + right) / 2), round(top - 2))
+    shade = Image.eval(layer.convert('RGB'), lambda value: int(value * 0.78))
+    shade.putalpha(layer.getchannel('A'))
+    origin = (left - 12, top - 12)
+    # 篓口中心（图层局部坐标 → 画面坐标）：上鱼弧线的终点
+    mouth = (origin[0] + dx + box * 0.5, origin[1] + dy + box * 0.19)
+    return shade, origin, (round(mouth[0]), round(mouth[1]))
 
 
 def _paint_reflection(image, width, height, water_y, pier_box):
@@ -455,24 +662,68 @@ def _arrow(draw, center, vector, length, color):
                       (ex - vector[0] * size, ey + size * 0.8)], fill=color)
 
 
-def settlement_panel(width, height, lines, footer='按 Esc 退出', dpi=96):
-    """结算：用时 / 钓到几条。只写两行数字，不做排行榜。"""
+TROPHY_ICON = 64        # 战利品网格里每格的图标边长
+TROPHY_GAP = 8          # 图标与下面物种名的间距（也是格子之间的内边距）
+TROPHY_CELL_W = 78
+TROPHY_CELL_H = 96
+
+
+def settlement_panel(width, height, title, trophies=(), subtitle='', footer='按 Esc 退出',
+                     dpi=96):
+    """结算：标题 + **战利品网格**。
+
+    所有者嫌上一版只有「用时 / 钓到几条」两行数字 —— 那是统计，不是收获。这一版把
+    这一局钓到的每一条鱼都摆出来：一格一个 64px 图标 + 底下一行物种名，用
+    「一共 N 条 · 用时 mm:ss」压在上面。这是整局唯一一次能让玩家「看着自己的收获」。
+
+    网格按可用宽度自动折行，整块居中；条数多的时候会超出面板，所以面板高度按行数长，
+    必要时缩小格子 —— 一局最多也就与图标数相等（几十条），四五行之内一定放得下。
+    """
     width, height = max(320, int(width)), max(240, int(height))
-    panel = Image.new('RGBA', (width, height), DIM + (168,))
+    trophies = list(trophies)
+    columns = max(1, min(len(trophies), 14)) if trophies else 1
+    rows = max(1, (len(trophies) + columns - 1) // columns)
+    grid_w = columns * TROPHY_CELL_W
+    grid_h = rows * TROPHY_CELL_H
+    header = 144 if subtitle else 112
+    card_w = min(width * 0.92, max(grid_w + 96, 620))
+    card_h = min(height * 0.94, header + grid_h + 56)
+    left = (width - card_w) / 2.0
+    top = (height - card_h) / 2.0
+    panel = Image.new('RGBA', (width, height), DIM + (172,))
     draw = ImageDraw.Draw(panel)
-    card = min(width * 0.5, 520)
-    card_h = min(height * 0.42, 260)
-    left = (width - card) / 2
-    top = (height - card_h) / 2
-    draw.rounded_rectangle((left, top, left + card, top + card_h), radius=18,
+    draw.rounded_rectangle((left, top, left + card_w, top + card_h), radius=20,
                            fill=PANEL_FILL + (242,), outline=ACCENT + (210,), width=2)
-    title_font = load_font(max(18, card_h * 0.13), bold=True)
-    body_font = load_font(max(13, card_h * 0.085))
-    draw.text((width / 2, top + card_h * 0.16), '全部钓完了', font=title_font, anchor='mm',
+    title_font = load_font(max(20, round(min(card_w * 0.042, 30))), bold=True)
+    note_font = load_font(max(13, round(min(card_w * 0.024, 18))))
+    label_font = load_font(max(10, round(min(card_w * 0.020, 13))))
+    draw.text((width / 2.0, top + 46), '全部钓完了', font=title_font, anchor='mm',
               fill=ACCENT + (255,))
-    for index, line in enumerate(lines):
-        draw.text((width / 2, top + card_h * (0.40 + index * 0.16)), line, font=body_font,
-                  anchor='mm', fill=PANEL_TEXT + (255,))
-    draw.text((width / 2, top + card_h * 0.90), footer, font=body_font, anchor='mm',
+    draw.text((width / 2.0, top + 46 + title_font.size * 1.45), title, font=note_font,
+              anchor='mm', fill=PANEL_TEXT + (255,))
+    if subtitle:
+        draw.text((width / 2.0, top + 46 + title_font.size * 1.45 + note_font.size * 1.7),
+                  subtitle, font=note_font, anchor='mm', fill=(150, 186, 208, 255))
+    grid_left = (width - grid_w) / 2.0
+    grid_top = top + header
+    for index, trophy in enumerate(trophies):
+        column = index % columns
+        row = index // columns
+        x = grid_left + column * TROPHY_CELL_W
+        y = grid_top + row * TROPHY_CELL_H
+        icon = trophy.get('icon')
+        if icon is not None:
+            side = TROPHY_ICON
+            picture = icon if icon.mode == 'RGBA' else icon.convert('RGBA')
+            if picture.size != (side, side):
+                picture = picture.resize((side, side), Image.Resampling.LANCZOS)
+            panel.alpha_composite(picture, (round(x + (TROPHY_CELL_W - side) / 2.0), round(y)))
+        else:
+            draw.rounded_rectangle((x + 6, y + 4, x + 6 + TROPHY_ICON, y + 4 + TROPHY_ICON),
+                                   radius=10, fill=(30, 48, 62, 220),
+                                   outline=(90, 140, 170, 160), width=1)
+        draw.text((x + TROPHY_CELL_W / 2.0, y + TROPHY_ICON + TROPHY_GAP), trophy['label'],
+                  font=label_font, anchor='ma', fill=(196, 218, 232, 255))
+    draw.text((width / 2.0, top + card_h - 28), footer, font=note_font, anchor='mm',
               fill=(150, 190, 214, 255))
     return panel
