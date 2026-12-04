@@ -49,7 +49,7 @@ desktop-icon-games/
 │
 ├── assets/
 │   ├── desk-arcade.ico   # ★新增 合集品牌图标（代码生成，7 种尺寸，spec 引用）
-│   ├── desk-arcade.png   # ★新增 1024×1024 master 源图（tools/make_icon.py 产出）
+│   ├── desk-arcade.png   # ★新增 1024×1024 master 源图（tools/gen_icon.py 产出）
 │   ├── desktop-icon-billiards.*     # 上游原图标，保留未删（回滚用）
 │   ├── donation-wechat.jpg           # 微信赞赏码（产品作者，480×480）
 │   └── donation-alipay.jpg           # 支付宝赞赏码（产品作者，480×480）
@@ -100,7 +100,7 @@ desktop-icon-games/
 │
 └── tools/
     ├── gen_version_info.py     # ★改 版本资源里的产品名/文件名
-    ├── make_icon.py            # ★新增 代码绘制品牌图标：master PNG + 7 档 ICO（含逐尺寸验收）
+    ├── gen_icon.py            # ★新增 代码绘制品牌图标：master PNG + 7 档 ICO（含逐尺寸验收）
     └── verify_desktop.py       # 人工联调用的桌面校验脚本
 ```
 
@@ -409,7 +409,7 @@ icacls dist\DeskArcade-0.1.0-win-x64.exe /setintegritylevel M
 | **能不能玩（新增）** | `exe --smoketest`：真建 `ShellDesktop()` + `items()` + `get_flags()` | **通过**，`items=48 flags=0x40200224`（构建时自动执行，见 5.5.1） |
 | 钓鱼真玩 | `--game fishing` + 合成鼠标抛竿 12 次 | **钓到 3 条**（`basket=3/8 score=12`）；Esc 退出码 0；journal `active=False`；**全程图标位移 0**（v0.1.0 是影子模式；v2 起改为「全量搬进水带 + 退出逐字还原」，见 7.6.2 与 9 节的 v2 实测记录） |
 | 台球真玩 | `--game billiards` + 按住 1.2s 松手 | 球台起、**击球生效**（按住时「力度 77%」，松手后「本局用时 00:03 / 图标入袋 1/45」）；退出码 0；journal `active=False`；图标位移 0、丢失 0 |
-| 图标是不是我们的 | 用 `ExtractIconExW` 取出 32×32 图标，与 `make_icon.render(32)` 逐像素比对 | **0 / 1024 像素不同**，恰好 3 色 |
+| 图标是不是我们的 | 用 `ExtractIconExW` 取出 32×32 图标，与 `gen_icon.render(32)` 逐像素比对 | **0 / 1024 像素不同**，恰好 3 色 |
 | 版本资源 | `GetFileVersionInfo` | `桌面游乐场` / `DeskArcade` / `DeskArcade-0.1.0-win-x64.exe` / 0.1.0 |
 | 测试 | `unittest discover` | **189 tests**（161 + 冒烟闸门 28；`test_toolbar` 1 条受本机热键占用影响，见 10.1） |
 
@@ -447,7 +447,7 @@ icacls dist\DeskArcade-0.1.0-win-x64.exe /setintegritylevel M
 | 3 | `--smoketest` | **通过**，`items=48 flags=0x40200224`，报告 `version="0.2.0"`（构建时自动跑） |
 | 4 | 台球在冻结包里真玩 | 起球台、`overlay_only=True`、48 项、窗口出现且存活；**退出码 0**；journal `active=False`；**图标位移 0、丢失 0**；**flags 0x40200224 未变**（球台不碰视图标志——`ArrangeLocked` 的改动没有波及它） |
 | 5 | 钓鱼在冻结包里真玩 | 见下「v0.2 钓鱼实测」，8 项全 PASS |
-| 6 | 图标 | `ExtractIconExW` 取出 32×32（32bpp）与 `make_icon.render(32)` 逐像素比对：**0 / 1024 不同**，恰好 3 色 |
+| 6 | 图标 | `ExtractIconExW` 取出 32×32（32bpp）与 `gen_icon.render(32)` 逐像素比对：**0 / 1024 不同**，恰好 3 色 |
 | 7 | 版本资源 | `桌面游乐场` / `DeskArcade` / `DeskArcade-0.2.0-win-x64.exe` / `0.2.0` |
 | 8 | 完整性标签 | `icacls` 无 `Mandatory Label\Low` 行 → 继承 Medium，可用（`/setintegritylevel` 仍返回"拒绝访问"，属发布环境限制，见 5.6） |
 | 9 | 产物对应提交 | `git status` 干净，HEAD 即上面那个哈希；构建期间无第二人打包 |
@@ -483,7 +483,7 @@ icacls dist\DeskArcade-0.1.0-win-x64.exe /setintegritylevel M
 | 3 | **能不能玩** | `exe --smoketest` → 0；本会话无桌面时必须明确记下「跳过」，**不许当通过** | `excludes` 误伤运行时动态导入（`email` 事故） |
 | 4 | **台球真玩一次** | `--game billiards`：球台起、能击球、退出码 0、journal `active=False` | 存量功能崩，比新玩法崩严重得多 |
 | 5 | 钓鱼真玩一次 | `--game fishing`：水带出现、抛竿、退出码 0、journal `active=False` | 新玩法崩 |
-| 6 | 图标真在包里 | `ExtractIconExW` 取出与 `make_icon.render(32)` 逐像素比对 | 换图标没生效 |
+| 6 | 图标真在包里 | `ExtractIconExW` 取出与 `gen_icon.render(32)` 逐像素比对 | 换图标没生效 |
 | 7 | 版本资源四字段 | `GetFileVersionInfo`：产品名 / 内部名 / 原始文件名 / 版本 | 文件名与原始文件名打架 |
 | 8 | 完整性标签 | `icacls <exe>` 无 `Mandatory Label\Low` 行，或明确记录降级原因 | 双击毫无反应 |
 | 9 | 产物对应哪个提交 | `git status` 干净 + 记下 HEAD；确认构建期间没有别人同时打包 | 产物与 HEAD 不匹配（上一轮的同类问题） |
@@ -657,10 +657,13 @@ excludes=[
 
 ### 5.8 品牌图标：为什么用代码画，以及 16×16 的硬限制
 
-图标**不是**设计稿也不是 AI 生图，是 `tools/make_icon.py` 用 PIL 画出来的：
-深灰蓝 `#2B3440` 圆角底（半径 = 边长 × 18%）+ 三枚等大等距的纯白方块，
-中间那枚绕自身中心右倾 15°，**只有这两种颜色**，无描边/投影/内发光。
-跑一次产出 `assets/desk-arcade.png`（1024×1024 master）与
+图标**不是**设计稿也不是 AI 生图，是 `tools/gen_icon.py` 用 PIL 画出来的
+（2026-12 按产品定版换成「三个方框依次 RGB」）：
+墨绿渐变底板 `#0E1A18` → `#162926`（半径 = 边长 × 18%，与启动器同一套配色）
++ 三枚等大等距的圆角方块（半径 = 方块边长 × 22%），按阅读方向左→右依次为
+红 `#E5484D`、绿 `#3DDC84`、蓝 `#4C8DFF`；中间那枚绕自身中心顺时针 15°，
+每块右下角压一点点更深的同色投影（有厚度感，但不是拟物按钮）。
+跑一次产出 `assets/desk-arcade.png`（512×512 master）与
 `assets/desk-arcade.ico`（16/24/32/48/64/128/256 共 7 档）。
 
 为什么不用 AI 生图：生成式图片必然带渐变和阴影，缩到 16–24px 会糊成一团灰，
@@ -690,10 +693,13 @@ excludes=[
    「三块分离 + 不溢出 + 中间块倾斜可辨」。允许溢出时确实能出倾斜，代价是外侧两枚
    被图标边界裁掉，不可接受。
 
-   **因此当前的取舍是**：16px 保证「三枚等大白块 + 等距 + 居中的规整网格」，
-   倾斜从 24px 起才出现。`verify()` 对每个尺寸做客观断言 ——
-   色数必须为 3、白色 4-连通域必须为 3（少一个说明方块粘连，构建直接失败）；
-   倾斜在 ≥24px 时必须可辨（否则失败），在 16px 只打印告警、不做静默降级。
+   **因此当前的取舍是**：16px 保证「三块分离 + R/G/B 颜色可分辨」，**中间那块不倾斜**
+   （倾斜从 24px 起才出现，`TILT_VISIBLE_MIN_SIZE`）。16px 硬画 15° 的后果是
+   方块外接框从 4px 涨到 4.9px、挤进 1px 的间隙，三块当场粘成一个色团 ——
+   与其画一个必然糊掉的角度，不如让三块干净分开。
+   `verify()` 对每个尺寸做客观断言：**墨水 4-连通域必须为 3**（少一个说明方块粘连）、
+   **左中右的主色通道必须依次是 R/G/B**；倾斜在 ≥24px 时必须可辨（否则失败），
+   16px 只打印说明、不做静默降级。
 
    > 补充一个事实：Windows 任务栏在 100% DPI 下取的是 **24×24** 这一档，不是 16×16；
    > 16×16 出现在列表视图、标题栏等小位置。也就是说**真正需要「一眼看出歪」的那一档
@@ -703,7 +709,7 @@ excludes=[
 验收命令（每档都会打印色数、连通域、中间块逐行宽度）：
 
 ```bash
-.venv\Scripts\python.exe tools\make_icon.py --preview
+.venv\Scripts\python.exe tools\gen_icon.py --preview
 ```
 
 **第三个坑：ICO 的编码策略要分清「体积」和「兼容性」，别把后者编出来。**
@@ -982,10 +988,10 @@ restore 的复核随即失败、抛 `PendingRecovery`，把真正的原因（关
 | 设置目录 | `%APPDATA%\DeskArcade\`（`settings.DATA_DIRECTORY_NAME`） |
 | 互斥体 | `Local\DeskArcade`（玩法）；`Local\DeskArcadeLauncher`（启动器，与玩法互不抢占） |
 | 共享守卫 | `Local\MusicRhythmNativeV2` **名字刻意不改** —— 与「桌面蹦迪」互斥，改了两者会同时接管图标层 |
-| 品牌图标 | `tools/make_icon.py` 代码绘制（深灰蓝圆角底 + 三白块、中间右倾 15°、两色），产出 `assets/desk-arcade.{png,ico}`；16×16 的倾斜限制见 5.8 |
+| 品牌图标 | `tools/gen_icon.py` 代码绘制（墨绿渐变圆角底 + R/G/B 三块、中间右倾 15°、带同色投影），产出 `assets/desk-arcade.{png,ico}`；16×16 的倾斜限制见 5.8 |
 | 上游署名 | `LICENSE` 原样；`config.AUTHOR/UPSTREAM_URL/UPSTREAM_VERSION` 保留；启动器页脚显示「作者 Soul_Yield · 上游 LXG（MIT）」 |
 | 版本资源作者位 | `tools/gen_version_info.py`：`CompanyName=Soul_Yield`，`LegalCopyright`/`Comments` 以产品作者起头并在结尾保留 `upstream (c) LXG (MIT)`；`FileDescription`/`ProductName`/`InternalName`/`OriginalFilename` 逐字不动，由 `tests/test_build_gate.py::VersionResourceIdentityTests` 钉死 |
-| 图标 | 仍用 `assets/desk-arcade.ico`（中性，不含台球元素风险可控）；**品牌图标由设计侧另出**，替换后跑 `python tools/make_icon.py` |
+| 图标 | 用 `assets/desk-arcade.ico`（墨绿底 + R/G/B 三块，中性、不含台球元素）；改配色或几何后跑 `python tools/gen_icon.py` 重新生成并提交产物 |
 
 ---
 
@@ -1016,7 +1022,7 @@ restore 的复核随即失败、抛 `PendingRecovery`，把真正的原因（关
       **两个玩法都在冻结包里真玩过**：钓鱼钓到 3 条（`basket=3/8`）、台球击球生效
       （按住「力度 77%」→ 松手「用时 00:03 / 入袋 1/45」），两者退出码 0、
       journal `active=False`、图标位移与丢失均为 0；从 exe 里用 `ExtractIconExW`
-      取出的 32×32 图标与 `make_icon.render(32)` **逐像素一致（0/1024）**；
+      取出的 32×32 图标与 `gen_icon.render(32)` **逐像素一致（0/1024）**；
       版本资源四字段正确。详见 5.4
 - [x] **复审独立复跑（`tech-engineer-2`，全程不重新打包）**：产物
       19,685,710 B / `4F6E0887…` 三处一致（实测、5.4、构建者报数）；
@@ -1194,7 +1200,7 @@ excludes（`win32ui` + 37 个标准库/工具包 + `numpy`/`pytest`）—— 在
 4. **保龄球**（硬约束，写进规格第一句）：**禁止 `import Table`**。要复用的是
    `dib/body.py` 的刚体 + 碰撞，不是 `table.py` 的玩法层（球袋/瞄准/结算）。
    按「复用 Table」走会把保龄球写成台球的变体，那是真正不可回滚的方向；
-5. **启动器卡片图标**：合集主图标已就位（`tools/make_icon.py` 生成）；7 款玩法各自的
+5. **启动器卡片图标**：合集主图标已就位（`tools/gen_icon.py` 生成）；7 款玩法各自的
    小图标仍走 `GameSpec.accent`（纯色点），若要换成图形需给 `GameSpec` 加字段并重跑打包；
 6. **16×16 倾斜取舍待产品确认**：见 5.8，若要 16px 也能看出「中间那枚不对劲」，
    需改成「错位 1px」方案；
