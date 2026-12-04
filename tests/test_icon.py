@@ -2,17 +2,18 @@
 
 为什么这些断言值得进 CI
 ------------------------
-图标的验收标准是「缩到很小仍能看出中间那枚方块是歪的」，这件事以前只有
-``tools/make_icon.py --preview`` 里的人工判据。改比例、换 Pillow 版本、
-顺手把某个尺寸调一下 —— 都可能让三枚白块在两枚之间粘连成一根横条，
-而这种退化**不会让任何代码报错**，只会在用户的任务栏里安静地难看下去。
+图标的验收标准是「缩到 16×16 三个方块的颜色仍分得出来、中间那块是歪的」，
+这件事以前只有 ``tools/gen_icon.py --preview`` 里的人工判据。改比例、换 Pillow
+版本、顺手把某个尺寸调一下 —— 都可能让三块在间隙处粘连成一个色团，或者让倾斜
+消失；而这种退化**不会让任何代码报错**，只会在用户的任务栏里安静地难看下去。
 
-所以这里把三件事锁进测试：
+所以这里把四件事锁进测试：
 
 1. 产物结构与编码（7 档齐全、≤128 用 BMP、256 用 PNG）；
-2. 每一档都满足「恰好三种颜色」+「恰好三个白色 4-连通域」（粘连立即失败）；
-3. ``assets/desk-arcade.ico`` 与 ``tools/make_icon.py`` **当前逻辑渲染出的像素逐点一致**
-   —— 这条挡的是「改了脚本忘了重新生成」，否则测试永远绿、图标永远旧。
+2. 每一档都满足「三个墨水连通域」+「左中右分别是 R/G/B」（粘连或串色立即失败）；
+3. 底板是启动器那套墨绿渐变，不是旧的深藏青 —— 换配色不能只改脚本不改产物；
+4. ``assets/desk-arcade.ico`` / ``.png`` 与 ``tools/gen_icon.py`` **当前逻辑渲染出的
+   像素逐点一致** —— 这条挡的是「改了脚本忘了重新生成」，否则测试永远绿、图标永远旧。
 """
 from __future__ import annotations
 
@@ -31,6 +32,9 @@ PNG_PATH = ROOT / 'assets' / 'desk-arcade.png'
 
 # RT_ICON 的 3.0 格式版本号，CreateIconFromResourceEx 的 dwVer 参数。
 ICON_RESOURCE_VERSION = 0x00030000
+
+# 旧图标的底板色（深藏青）。新规格是启动器的墨绿渐变，这个值不该再出现。
+OLD_NAVY = (0x2B, 0x34, 0x40)
 
 
 class ICONINFO(ctypes.Structure):
@@ -63,15 +67,15 @@ def bind(user32, gdi32):
 
 
 def load_tool():
-    """按路径加载 tools/make_icon.py（tools 不是包，pyproject 里也不打包它）。"""
-    spec = importlib.util.spec_from_file_location('make_icon', ROOT / 'tools' / 'make_icon.py')
+    """按路径加载 tools/gen_icon.py（tools 不是包，pyproject 里也不打包它）。"""
+    spec = importlib.util.spec_from_file_location('gen_icon', ROOT / 'tools' / 'gen_icon.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
 def ico_entries(data: bytes):
-    """拆 ICO 目录，返回 [(宽, 高, 载荷)]。"""
+    """拆 ICO 目录，返回 [(宽, 高, 位深, 载荷)]。"""
     reserved, kind, count = struct.unpack('<HHH', data[:6])
     if (reserved, kind) != (0, 1):
         raise AssertionError(f'不是合法 ICO：reserved={reserved} type={kind}')
@@ -84,6 +88,12 @@ def ico_entries(data: bytes):
     return entries
 
 
+def frame_at(ico, size):
+    """从 ICO 里取指定尺寸的一帧（RGBA）。"""
+    ico.size = (size, size)
+    return ico.copy().convert('RGBA')
+
+
 class IconTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -92,12 +102,12 @@ class IconTests(unittest.TestCase):
     def test_assets_exist(self):
         for path in (ICO_PATH, PNG_PATH):
             with self.subTest(path=path.name):
-                self.assertTrue(path.is_file(), f'{path.name} 不存在，先跑 tools/make_icon.py')
+                self.assertTrue(path.is_file(), f'{path.name} 不存在，先跑 tools/gen_icon.py')
 
-    def test_master_png_is_1024_square(self):
+    def test_master_png_is_512_square(self):
         with Image.open(PNG_PATH) as image:
-            self.assertEqual(image.size, (self.tool.MASTER_SIZE, self.tool.MASTER_SIZE))
-            self.assertEqual(len(image.convert('RGBA').getcolors(maxcolors=16)), 3)
+            self.assertEqual(image.size, (self.tool.PNG_SIZE, self.tool.PNG_SIZE))
+            self.assertEqual(image.mode, 'RGBA')
 
     def test_all_sizes_present_with_expected_encoding(self):
         entries = ico_entries(ICO_PATH.read_bytes())
@@ -112,29 +122,71 @@ class IconTests(unittest.TestCase):
                     f'{width}px 编码是 {format_name}，期望 {expected}'
                     '（256 用裸 DIB 在部分环境会显示为空白）')
 
-    def test_every_size_keeps_three_separate_white_blocks(self):
-        """三色 + 三个白色连通域 —— 少了就说明两枚方块粘成一根横条。"""
+    def test_every_size_keeps_three_separate_blocks(self):
+        """三个墨水连通域 —— 少了就说明两块在间隙处粘成了一片。"""
         with Image.open(ICO_PATH) as ico:
             for size in self.tool.ICO_SIZES:
                 with self.subTest(size=size):
-                    ico.size = (size, size)
-                    frame = ico.copy().convert('RGBA')
-                    self.assertEqual(len(frame.getcolors(maxcolors=16)), 3)
-                    self.assertEqual(self.tool.components(frame), self.tool.EXPECTED_WHITE_BLOCKS)
+                    frame = frame_at(ico, size)
+                    self.assertEqual(self.tool.components(frame), self.tool.EXPECTED_BLOCKS)
+
+    def test_blocks_are_red_green_blue_in_reading_order(self):
+        """左中右必须依次是 R/G/B —— 这是产品定的配色，别按心情换序。"""
+        with Image.open(ICO_PATH) as ico:
+            for size in self.tool.ICO_SIZES:
+                with self.subTest(size=size):
+                    centroids = self.tool.block_centroids(frame_at(ico, size))
+                    for index, colour in enumerate(centroids):
+                        channel = self.tool.CHANNEL_OF_BLOCK[index]
+                        others = [colour[i] for i in range(3) if i != channel]
+                        self.assertGreater(
+                            colour[channel], max(others) + 10,
+                            f'{size}px 第 {index + 1} 块平均色 '
+                            f'{tuple(round(value) for value in colour)} '
+                            f'不像 {"RGB"[channel]} 色调')
+
+    def test_the_three_colours_stay_apart_at_16px(self):
+        """16×16 是本轮最硬的一条验收：三块颜色必须还分得出来。"""
+        with Image.open(ICO_PATH) as ico:
+            centroids = self.tool.block_centroids(frame_at(ico, 16))
+        for first in range(3):
+            for second in range(first + 1, 3):
+                distance = sum((centroids[first][i] - centroids[second][i]) ** 2
+                               for i in range(3)) ** 0.5
+                self.assertGreater(
+                    distance, 80,
+                    f'16px 下第 {first + 1} 块与第 {second + 1} 块的平均色只差 {distance:.0f}，'
+                    '缩到任务栏尺寸就分不出来了')
+
+    def test_base_is_the_launcher_green_gradient(self):
+        """底板必须是启动器那套墨绿**竖向渐变**，不是旧的深藏青纯色。"""
+        with Image.open(PNG_PATH) as image:
+            frame = image.convert('RGBA')
+        width, height = frame.size
+        top = frame.getpixel((width // 2, 3))
+        bottom = frame.getpixel((width // 2, height - 4))
+        for name, pixel in (('顶部', top), ('底部', bottom)):
+            self.assertEqual(pixel[3], 255, f'{name}底板必须不透明')
+            self.assertGreaterEqual(pixel[1], pixel[0], f'{name}底板不是墨绿：{pixel[:3]}')
+            self.assertGreaterEqual(pixel[1], pixel[2], f'{name}底板偏蓝，像旧的深藏青：{pixel[:3]}')
+        self.assertGreater(
+            bottom[1] - top[1], 5,
+            f'底板没有竖向渐变：顶部 g={top[1]}，底部 g={bottom[1]}')
+        self.assertNotEqual(tuple(top[:3]), OLD_NAVY)
+        self.assertNotEqual(tuple(bottom[:3]), OLD_NAVY)
 
     def test_middle_block_is_tilted_where_the_pixel_budget_allows(self):
-        """24px 起中间那枚必须看得出倾斜；16px 受像素预算限制，只要求不粘连。"""
+        """24px 起中间那枚必须看得出倾斜；16px 受像素预算限制，只要求三块分开。"""
         with Image.open(ICO_PATH) as ico:
             for size in self.tool.ICO_SIZES:
                 if size < self.tool.TILT_VISIBLE_MIN_SIZE:
                     continue
                 with self.subTest(size=size):
-                    ico.size = (size, size)
-                    widths = self.tool.middle_block_widths(ico.copy().convert('RGBA'))
+                    widths = self.tool.middle_block_widths(frame_at(ico, size))
                     self.assertGreater(
                         len(set(widths)), 1,
                         f'{size}px 的中间方块每行宽度恒定（{widths}），倾斜丢了，'
-                        '图标退化成了三根等宽白条')
+                        '图标退化成了三块整齐对齐')
 
     def test_windows_icon_loader_accepts_every_frame(self):
         """让 Windows 自己的图标加载器逐档吃一遍，并回读尺寸/位深。
@@ -145,14 +197,13 @@ class IconTests(unittest.TestCase):
         所以这里通过就等于打包不会因图标失败。
 
         注意它**不**用来区分 BMP 与 PNG 编码 —— 实测两种编码加载器都接受
-        （见 ``docs/COLLECTION_ARCHITECTURE.md`` 5.8：选 PNG 只是为了体积与通行做法，
-        不是为了绕过某个系统限制）。不要把它当成编码策略的守卫。
+        （见 ``docs/COLLECTION_ARCHITECTURE.md`` 5.8）。
         """
         user32 = ctypes.windll.user32
         gdi32 = ctypes.windll.gdi32
         bind(user32, gdi32)
 
-        for width, height, bits, payload in ico_entries(ICO_PATH.read_bytes()):
+        for width, height, _bits, payload in ico_entries(ICO_PATH.read_bytes()):
             with self.subTest(size=width):
                 buffer = ctypes.create_string_buffer(payload, len(payload))
                 icon = user32.CreateIconFromResourceEx(
@@ -170,17 +221,21 @@ class IconTests(unittest.TestCase):
                     user32.DestroyIcon(icon)
 
     def test_artifacts_are_not_stale(self):
-        """ico 必须与脚本当前逻辑逐点一致，挡住「改了比例忘了重新生成」。"""
+        """ico 与 png 必须与脚本当前逻辑逐点一致，挡住「改了脚本忘了重新生成」。"""
         with Image.open(ICO_PATH) as ico:
             for size in self.tool.ICO_SIZES:
                 with self.subTest(size=size):
-                    ico.size = (size, size)
-                    committed = ico.copy().convert('RGBA').tobytes()
+                    committed = frame_at(ico, size).tobytes()
                     fresh = self.tool.render(size).tobytes()
                     self.assertEqual(
                         committed, fresh,
-                        f'{size}px 与 tools/make_icon.py 的当前输出不一致，'
-                        '请重新跑 .venv\\Scripts\\python.exe tools\\make_icon.py 并提交产物')
+                        f'{size}px 与 tools/gen_icon.py 的当前输出不一致，'
+                        '请重新跑 .venv\\Scripts\\python.exe tools/gen_icon.py 并提交产物')
+        with Image.open(PNG_PATH) as image:
+            committed_png = image.convert('RGBA').tobytes()
+        self.assertEqual(
+            committed_png, self.tool.render(self.tool.PNG_SIZE).tobytes(),
+            'PNG 与 tools/gen_icon.py 的当前输出不一致，请重新生成并提交产物')
 
 
 if __name__ == '__main__':
