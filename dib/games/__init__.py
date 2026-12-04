@@ -4,7 +4,9 @@
 
 1. 新建 ``dib/games/<id>.py``，写一个无参 ``main()``；
 2. 在下面的 ``GAMES`` 元组里加一条 :class:`GameSpec`；
-3. 完。启动器会自动多出一张卡片（入口模块不存在时卡片自动置灰，无需改启动器）。
+3. 想给卡片配个图形标记，就在 ``dib/launcher.py`` 的 ``GLYPHS`` 里加一个画法
+   （**可选** —— 没配的玩法会退化成一颗主题色圆点，不会画成空白）；
+4. 完。启动器会自动多出一张卡片（入口模块不存在时卡片自动置灰，无需改启动器）。
 
 约定（详见 ``docs/COLLECTION_ARCHITECTURE.md``）：
 
@@ -20,16 +22,16 @@ from .base import GameSpec, validate
 GAMES = validate((
     GameSpec(
         id='billiards',
-        title='台球',
-        subtitle='把桌面图标当球，瞄准蓄力打进袋',
+        title='桌面台球',
+        subtitle='把图标当球打，一杆进袋',
         accent='#69ddb3',
         entry='dib.ui:main',
         touches_icons=True,
     ),
     GameSpec(
         id='fishing',
-        title='钓鱼',
-        subtitle='图标下水 · 退出还原',
+        title='桌面钓鱼',
+        subtitle='甩杆入水，跟鱼较劲',
         accent='#7cc6ff',
         entry='dib.games.fishing:main',
         # 局中会搬走图标，但退出（含强杀时由看门狗兜底）后逐字还原 ——
@@ -38,40 +40,40 @@ GAMES = validate((
     ),
     GameSpec(
         id='bowling',
-        title='保龄球',
-        subtitle='滚动图标撞倒一整排球瓶',
+        title='桌面保龄球',
+        subtitle='图标排成球瓶，一滚全倒',
         accent='#f2b880',
         entry='dib.games.bowling:main',
         touches_icons=True,
     ),
     GameSpec(
         id='seesaw',
-        title='跷跷板',
-        subtitle='图标压上跷跷板，比谁的重量更大',
+        title='桌面跷跷板',
+        subtitle='谁的图标更沉，谁被弹上天',
         accent='#c9a7ff',
         entry='dib.games.seesaw:main',
         touches_icons=True,
     ),
     GameSpec(
         id='dominoes',
-        title='多米诺',
-        subtitle='推倒第一张，看图标连锁倒下',
+        title='桌面多米诺',
+        subtitle='推倒第一个，整片桌面连锁倒塌',
         accent='#ff9aa2',
         entry='dib.games.dominoes:main',
         touches_icons=True,
     ),
     GameSpec(
         id='snake',
-        title='贪吃蛇',
-        subtitle='图标变成蛇身，越吃越长',
+        title='桌面贪吃蛇',
+        subtitle='吃掉图标，越吃越长',
         accent='#ffd166',
         entry='dib.games.snake:main',
         touches_icons=True,
     ),
     GameSpec(
         id='hanoi',
-        title='河内塔',
-        subtitle='图标当盘子，在柱子间搬来搬去',
+        title='桌面河内塔',
+        subtitle='图标当盘子，一根柱一根柱搬',
         accent='#8ce99a',
         entry='dib.games.hanoi:main',
         touches_icons=True,
@@ -94,7 +96,7 @@ def available(games=GAMES):
 
     注意两点，都是踩过才写的：
 
-    * 启动器**不**用它 —— ``dib/launcher.py`` 要逐卡片画「开发中」，所以自己调
+    * 启动器**不**用它 —— ``dib/launcher.py`` 要逐卡片画「即将上线」，所以自己调
       ``GameSpec.available()``，这里只是给工具与测试用的便捷函数；
     * 返回的是 ``GameSpec`` 元组，``GameSpec`` 是 frozen dataclass 且没开 ``order``，
       所以**不能直接 ``sorted(available())``**（会抛 ``TypeError``）。

@@ -248,11 +248,12 @@ class BuildWiringTests(unittest.TestCase):
 class VersionResourceIdentityTests(unittest.TestCase):
     """exe「属性 → 详细信息」里的作者位必须是产品作者。
 
-    这一页是用户右键就能看到的作者入口，随包发布后改不动。MIT 义务只要求
-    **保留上游版权声明**（``upstream ... LXG (MIT)`` 那句），不要求在
-    ``CompanyName`` 里继续挂上游作者。所以这里的断言刻意是**正向**的：
-    ``CompanyName`` 恰好等于产品作者、两个自由文本字段里产品作者出现在上游**之前**。
-    写成「整串不含 LXG」会把合规的 MIT 声明一起判死。
+    这一页是用户右键就能看到的作者入口，随包发布后改不动。产品所有者要求这一页
+    **只出现产品作者**：上游名字与项目名一个都不留（``upstream`` / ``LXG`` 都不许出现）。
+
+    MIT 义务并没有被违反：许可证要求的版权声明载体是 ``LICENSE``（与 README 的署名段），
+    那两处逐字保留。属性页是产品门面，不是许可证文本。所以断言是双向的 ——
+    产品作者必须在，上游字样必须不在，同时 LICENSE 里的上游声明必须还在。
     """
 
     # 静态验收逐字比对的四项：这一轮只换作者位，不碰产品名与文件名。
@@ -277,18 +278,20 @@ class VersionResourceIdentityTests(unittest.TestCase):
     def test_the_product_author_owns_company_name(self):
         self.assertEqual(self.fields['CompanyName'], 'Soul_Yield')
 
-    def test_copyright_and_comments_lead_with_the_product_author(self):
+    def test_the_free_text_fields_only_credit_the_product_author(self):
         for key in ('LegalCopyright', 'Comments'):
             value = self.fields[key]
             self.assertIn('Soul_Yield', value, key)
-            # 作者位顺序：产品作者在前，上游只以「upstream … LXG (MIT)」的形式收尾。
-            self.assertLess(value.index('Soul_Yield'), value.index('LXG'), value)
-            self.assertIn('upstream', value, key)
-            self.assertIn('MIT', value, key)
+            # 属性页是产品门面：上游作者与「upstream」字样都不许出现在这里。
+            self.assertNotIn('LXG', value, key)
+            self.assertNotIn('upstream', value.lower(), key)
 
-    def test_the_mit_notice_is_still_present(self):
-        self.assertIn('upstream (c) LXG (MIT)', self.fields['LegalCopyright'])
-        self.assertIn('upstream LXG (MIT)', self.fields['Comments'])
+    def test_the_upstream_mit_notice_survives_in_the_license_and_readme(self):
+        """删掉属性页里的上游字样**不等于**免除 MIT 义务：LICENSE 与 README 必须留着。"""
+        for name in ('LICENSE', 'README.md'):
+            text = (ROOT / name).read_text(encoding='utf-8')
+            self.assertIn('LXG', text, name)
+            self.assertIn('MIT', text, name)
 
     def test_the_changed_fields_are_pure_ascii(self):
         """VERSIONINFO 走编译器代码页：非 ASCII 会让属性页乱码或直接构不出来。"""
