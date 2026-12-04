@@ -75,7 +75,7 @@ dist\DeskArcade-0.2.0-win-x64.exe --smoketest    # 真做一次桌面 COM 调用
 
 MIT。底座来自 [liuxiaogang-com/desktop-icon-billiards](https://github.com/liuxiaogang-com/desktop-icon-billiards)（「桌面图标台球」v0.2.4，作者 **LXG**），本仓库把它扩展成「启动器 + 多玩法」的合集，并摘除了上游的全球排名、排行榜、自动更新与成绩分享卡——所以现在是纯本地、零网络请求。
 
-上游版权声明保留在 [LICENSE](LICENSE) 与 exe 的版本信息里。
+上游版权声明保留在 [LICENSE](LICENSE) 里。
 
 - 作者抖音：[@Soul_Yield](https://www.douyin.com/search/Soul_Yield)
 - GitHub：[Yue-psy](https://github.com/Yue-psy)

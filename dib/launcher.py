@@ -33,12 +33,12 @@ import sys
 import tkinter as tk
 from tkinter import messagebox
 
-from PIL import Image, ImageDraw, ImageFont, ImageTk
+from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageTk
 
 from . import config
 from .games import GAMES
 from .instance import claim_instance_mutex
-from .panel import FONT, MUTED, TEXT
+from .panel import ACCENT, FONT, MUTED, TEXT
 
 # 启动器自己的互斥体。刻意与 config.MUTEX 不同：
 # 玩法子进程要独占 config.MUTEX 才能接管桌面图标层。
@@ -75,6 +75,7 @@ HOVER_EDGE_ALPHA = 0.55             # 悬停描边 = accent 以 55% 压在卡面
 
 # 卡底按 SS 倍超采样后再缩回，圆角与斜线才不会毛边。
 SS = 2
+DONATION_SIZE = 260                 # 赞赏码缩略图的最大边长（与玩法那边一致）
 
 # 版面自检：7 款玩法按 4 列排，两行必须放得下，否则卡片会压到页脚上。
 if COLUMNS * ROWS < len(GAMES):
@@ -269,6 +270,17 @@ def _glyph(game) -> Image.Image:
     return layer.resize((GLYPH * SS, GLYPH * SS), Image.LANCZOS)
 
 
+def _muted_glyph(glyph: Image.Image) -> Image.Image:
+    """置灰卡用的标记：丢掉饱和度只留形状，再把亮度抬到中性灰。
+
+    只压暗不降饱和不行：卡底与文字都灰了，橙/紫/粉的标记在深底上仍然很跳，
+    看起来像「卡灰了但图标还亮着」。这里先转灰度、把亮度映射到 120..235 的中性区间
+    （缩到 40px 也不会糊成一团黑），之后照样跟卡一起按 42% 合成到窗口底上。
+    """
+    luminance = ImageOps.grayscale(glyph).point(lambda value: int(120 + value * 0.45))
+    return Image.merge('RGBA', (luminance, luminance, luminance, glyph.getchannel('A')))
+
+
 # ---- 卡底 --------------------------------------------------------------------
 def _card_image(game, hover: bool, glyph: Image.Image, backdrop: Image.Image) -> Image.Image:
     """渲染一张卡底（圆角矩形 + 1px 描边 + 左侧标记）。
@@ -303,6 +315,7 @@ class Launcher:
         self.running = None
         self.cards = []
         self.hovered = None
+        self.donation = None
         root.title(config.WINDOW_TITLE)
         root.configure(bg=BG_TOP)
         root.resizable(False, False)
@@ -324,8 +337,8 @@ class Launcher:
         self._backdrop_photo = ImageTk.PhotoImage(self.backdrop)
         self.canvas.create_image(0, 0, image=self._backdrop_photo, anchor='nw')
         self._header()
-        for index, game in enumerate(GAMES):
-            self._card(index, game)
+        for index, (left, top) in enumerate(self._origins()):
+            self._card(index, GAMES[index], left, top)
         self._footer()
         # 悬停与点击都走画布级的坐标命中：卡片内部有多个图元，
         # 逐图元绑 <Enter>/<Leave> 时鼠标滑过文字会连环触发 Enter/Leave 而闪烁。
@@ -333,26 +346,54 @@ class Launcher:
         self.canvas.bind('<Leave>', lambda event: self._set_hover(None))
         self.canvas.bind('<ButtonRelease-1>', self._release)
 
+    def _origins(self):
+        """每张卡的左上角坐标：**不满一行的那一行水平居中**。
+
+        7 款玩法按 4 列排，第二行只有 3 张。左对齐会读成「缺了第 4 张」，
+        按行实际宽度居中才是「3 张居中的一行」。
+        """
+        origins = []
+        for row, start in enumerate(range(0, len(GAMES), COLUMNS)):
+            count = min(COLUMNS, len(GAMES) - start)
+            total = count * CARD_WIDTH + (count - 1) * CARD_GAP
+            left = (WIDTH - total) // 2
+            top = CARD_TOP + row * (CARD_HEIGHT + CARD_GAP)
+            for column in range(count):
+                origins.append((left + column * (CARD_WIDTH + CARD_GAP), top))
+        return origins
+
     def _header(self):
         self.canvas.create_text(MARGIN_X, 46, text=config.PRODUCT_NAME, anchor='w',
                                 font=(FONT, 20, 'bold'), fill=TEXT)
+        # 页眉只写品牌名：版本号全窗只在标题栏出现一次（所有者要求）。
         self.canvas.create_text(WIDTH - MARGIN_X, 50, anchor='e', font=(FONT, 9), fill=MUTED,
-                                text=f'{config.PRODUCT_SLUG} v{config.VERSION}')
+                                text=config.PRODUCT_SLUG)
         self.canvas.create_line(MARGIN_X, 88, WIDTH - MARGIN_X, 88, fill=RULE)
 
     def _footer(self):
         self.canvas.create_line(MARGIN_X, 578, WIDTH - MARGIN_X, 578, fill=RULE)
-        self.canvas.create_text(MARGIN_X, 600, anchor='w', font=(FONT, 8), fill=MUTED,
-                                text=f'v{config.VERSION}  ·  @{config.CREATOR}')
+        # 左侧：人（作者的两个入口）；右侧：打赏入口。版本号只在标题栏。
         # CREDIT 是 'GitHub@Yue-psy'：这里只是换个分隔方式，别在两处各写一遍昵称。
-        self.canvas.create_text(WIDTH - MARGIN_X, 600, anchor='e', font=(FONT, 8), fill=MUTED,
-                                text=config.CREDIT.replace('@', '  '))
+        self.canvas.create_text(MARGIN_X, 600, anchor='w', font=(FONT, 8), fill=MUTED,
+                                text=f'抖音 @{config.CREATOR}  ·  {config.CREDIT.replace("@", "  ")}')
+        self.donate_item = self.canvas.create_text(
+            WIDTH - MARGIN_X, 600, anchor='e', font=(FONT, 8), fill=MUTED,
+            text='打赏', tags=('donate',))
+        # 页脚只有这一个可点目标，绑在单个图元上是安全的（不像卡片内部有多个图元）。
+        self.canvas.tag_bind('donate', '<Enter>', lambda event: self._donate_hover(True))
+        self.canvas.tag_bind('donate', '<Leave>', lambda event: self._donate_hover(False))
+        self.canvas.tag_bind('donate', '<ButtonRelease-1>', lambda event: self.show_donation())
 
-    def _card(self, index, game):
-        left = MARGIN_X + (index % COLUMNS) * (CARD_WIDTH + CARD_GAP)
-        top = CARD_TOP + (index // COLUMNS) * (CARD_HEIGHT + CARD_GAP)
+    def _donate_hover(self, inside):
+        self.canvas.itemconfigure(self.donate_item, fill=ACCENT if inside else MUTED,
+                                  underline=inside)
+        self.canvas.configure(cursor='hand2' if inside else 'arrow')
+
+    def _card(self, index, game, left, top):
         enabled = game.available()
         glyph = _glyph(game)
+        if not enabled:
+            glyph = _muted_glyph(glyph)
         backdrop = self.backdrop.crop((left, top, left + CARD_WIDTH, top + CARD_HEIGHT))
         idle = ImageTk.PhotoImage(_card_image(game, False, glyph, backdrop))
         hover = ImageTk.PhotoImage(_card_image(game, True, glyph, backdrop)) if enabled else idle
@@ -403,6 +444,75 @@ class Launcher:
         if game.available():
             self.launch(game)
 
+    # -- 打赏窗 ------------------------------------------------------------
+    def show_donation(self):
+        """并排显示微信 / 支付宝两张赞赏码：哪张读不出来就跳过哪张。
+
+        做法照抄 :meth:`dib.ui.Game.show_donation`（那边的窗口在玩法进程里，
+        这里是启动器自己的实现，两边不互相 import）。两张图是**产品所有者**自己的
+        收款码；单张缺图只是少一个入口，不该把启动器带崩，两张都没有才提示。
+        """
+        if self.donation is not None and self.donation.winfo_exists():
+            self.donation.lift()
+            return
+        loaded = []
+        for filename, caption in config.DONATION_IMAGES:
+            try:
+                with Image.open(config.ASSETS / filename) as source:
+                    image = source.convert('RGB')
+                image.thumbnail((DONATION_SIZE, DONATION_SIZE), Image.LANCZOS)
+            except (OSError, ValueError, Image.DecompressionBombError):
+                continue
+            loaded.append((caption, image))
+        if not loaded:
+            messagebox.showwarning('打赏', '暂时无法打开赞赏图片。', parent=self.root)
+            return
+        dialog = self.donation = tk.Toplevel(self.root)
+        dialog.title('打赏')
+        dialog.transient(self.root)
+        dialog.resizable(False, False)
+        dialog.configure(bg=BG_TOP)
+        body = tk.Frame(dialog, bg=BG_TOP, padx=16, pady=14)
+        body.pack()
+        # 文案不写「微信扫码」：两种支付方式并排，只扫其中一张的人会觉得被排除。
+        tk.Label(body, text='扫码赞赏，感谢支持！', font=(FONT, 10), fg=TEXT,
+                 bg=BG_TOP).pack(pady=(0, 10))
+        row = tk.Frame(body, bg=BG_TOP)
+        row.pack()
+        for column, (caption, image) in enumerate(loaded):
+            cell = tk.Frame(row, bg=BG_TOP)
+            cell.grid(row=0, column=column, padx=(0 if column == 0 else 18, 0))
+            photo = ImageTk.PhotoImage(image, master=dialog)
+            label = tk.Label(cell, image=photo, bg=BG_TOP, bd=0, highlightthickness=0)
+            # 必须持有引用：PhotoImage 被回收，图片就变成一块空白。
+            label.image = photo
+            label.pack()
+            tk.Label(cell, text=caption, font=(FONT, 9), fg=MUTED, bg=BG_TOP).pack(pady=(6, 0))
+        if len(loaded) < len(config.DONATION_IMAGES):
+            # 明确说出「少了一张」，而不是让玩家以为我们只支持一种支付方式。
+            tk.Label(body, text='另一种赞赏码暂时无法显示。', font=(FONT, 9), fg=MUTED,
+                     bg=BG_TOP, wraplength=DONATION_SIZE * 2, justify='center').pack(pady=(10, 0))
+        tk.Label(body, text='赞赏是对这个项目的自愿支持，不包含额外功能或专属技术支持。',
+                 font=(FONT, 9), fg=MUTED, bg=BG_TOP, wraplength=DONATION_SIZE * 2,
+                 justify='center').pack(pady=(10, 0))
+        close = tk.Label(body, text='关闭', font=(FONT, 9, 'bold'), fg=TEXT, bg='#1f3733',
+                         padx=16, pady=7, cursor='hand2')
+        close.pack(pady=(12, 0))
+        close.bind('<ButtonRelease-1>', lambda event: dialog.destroy())
+        dialog.bind('<Escape>', lambda event: dialog.destroy())
+        dialog.protocol('WM_DELETE_WINDOW', dialog.destroy)
+        dialog.update_idletasks()
+        x = self.root.winfo_rootx() + (self.root.winfo_width() - dialog.winfo_reqwidth()) // 2
+        y = self.root.winfo_rooty() + (self.root.winfo_height() - dialog.winfo_reqheight()) // 2
+        dialog.geometry(f'+{max(0, x)}+{max(0, y)}')
+        dialog.lift()
+
+    def _close_donation(self):
+        """拉起玩法前收起打赏窗：启动器会 withdraw，留一个弹窗在桌面上是错的。"""
+        if self.donation is not None and self.donation.winfo_exists():
+            self.donation.destroy()
+        self.donation = None
+
     def _centre(self):
         self.root.update_idletasks()
         width = self.root.winfo_reqwidth()
@@ -446,6 +556,7 @@ class Launcher:
             messagebox.showerror(config.PRODUCT_NAME, f'无法启动「{game.title}」：{error}', parent=self.root)
             return
         self.running = game
+        self._close_donation()
         self.root.withdraw()
         self.root.after(POLL_MS, self.poll)
 
