@@ -355,3 +355,124 @@ def _paint_vignette(image, width, height):
     mask = mask.filter(ImageFilter.GaussianBlur(5)).resize((width, height), Image.Resampling.BILINEAR)
     dark = darken(image, 0.62)
     image.paste(Image.composite(image, dark, mask), (0, 0))
+
+
+# --------------------------------------------------------------------------- 图解 / 结算
+def guide_panel(width, height, water_y, dpi=96):
+    """开局的三格图画说明书。所有者明确说「文字看不懂」，所以图为主、字极少。
+
+    返回一张**整幅画面大小**的图：半透明压暗 + 中间三格卡片。点一下任意位置跳过。
+    """
+    width, height = max(320, int(width)), max(240, int(height))
+    panel = Image.new('RGBA', (width, height), DIM + (150,))
+    draw = ImageDraw.Draw(panel)
+    card = min(width * 0.86, 1000)
+    card_h = min(height * 0.62, 380)
+    left = (width - card) / 2
+    top = (height - card_h) / 2
+    draw.rounded_rectangle((left, top, left + card, top + card_h), radius=18,
+                           fill=PANEL_FILL + (238,), outline=ACCENT + (200,), width=2)
+    title_font = load_font(max(16, card_h * 0.075), bold=True)
+    label_font = load_font(max(12, card_h * 0.055))
+    draw.text((width / 2, top + card_h * 0.10), '三 步 钓 上 鱼', font=title_font,
+              anchor='mm', fill=ACCENT + (255,))
+    cell = card / 3.0
+    boxes = [
+        ('点水面上方', _guide_cast),
+        ('按住往反方向拖', _guide_drag),
+        ('连点三下', _guide_clicks),
+    ]
+    for index, (label, painter) in enumerate(boxes):
+        cx = left + cell * index + cell / 2
+        art_box = (cx - cell * 0.36, top + card_h * 0.20, cell * 0.72, card_h * 0.46)
+        painter(draw, art_box, label_font)
+        draw.text((cx, top + card_h * 0.80), label, font=label_font, anchor='mm',
+                  fill=PANEL_TEXT + (255,))
+    hint_font = load_font(max(11, card_h * 0.045))
+    draw.text((width / 2, top + card_h * 0.92), '点一下任意位置开始 · 按 Esc 退出',
+              font=hint_font, anchor='mm', fill=(150, 190, 214, 255))
+    return panel
+
+
+def _guide_cast(draw, box, font):
+    x, y, w, h = box
+    # 鱼竿
+    draw.line([(x + w * 0.08, y + h * 0.92), (x + w * 0.42, y + h * 0.10)],
+              fill=ACCENT + (255,), width=4)
+    # 抛物线
+    points = []
+    for step in range(21):
+        t = step / 20.0
+        points.append((x + w * 0.42 + (x + w * 0.92 - x - w * 0.42) * t,
+                       y + h * 0.10 - math.sin(t * math.pi) * h * 0.42 + h * 0.52 * t))
+    draw.line(points, fill=PANEL_TEXT + (220,), width=2)
+    # 浮漂 + 涟漪
+    bx, by = points[-1]
+    draw.ellipse((bx - 5, by - 5, bx + 5, by + 5), fill=(255, 158, 88, 255))
+    for radius in (10, 16):
+        draw.ellipse((bx - radius, by - radius * 0.5, bx + radius, by + radius * 0.5),
+                     outline=PANEL_TEXT + (150,), width=1)
+
+
+def _guide_drag(draw, box, font):
+    x, y, w, h = box
+    # 鱼 + 箭头（要求的方向）
+    draw.ellipse((x + w * 0.18, y + h * 0.30, x + w * 0.82, y + h * 0.66),
+                 fill=(74, 143, 181, 255), outline=(24, 60, 78, 255), width=2)
+    draw.polygon([(x + w * 0.18, y + h * 0.48), (x + w * 0.02, y + h * 0.30),
+                  (x + w * 0.02, y + h * 0.66)], fill=(58, 118, 152, 255))
+    _arrow(draw, (x + w * 0.5, y + h * 0.16), (0, -1), h * 0.20, ACCENT + (255,))
+    # 玩家要拖的方向（相反）
+    _arrow(draw, (x + w * 0.5, y + h * 0.88), (0, 1), h * 0.22, (255, 214, 120, 255))
+    draw.ellipse((x + w * 0.46, y + h * 0.84, x + w * 0.54, y + h * 0.94),
+                 fill=(255, 214, 120, 255))
+
+
+def _guide_clicks(draw, box, font):
+    x, y, w, h = box
+    cx, cy = x + w * 0.5, y + h * 0.5
+    draw.ellipse((cx - 6, cy - 6, cx + 6, cy + 6), fill=(255, 158, 88, 255))
+    for index, radius in enumerate((18, 28, 38)):
+        draw.ellipse((cx - radius, cy - radius * 0.6, cx + radius, cy + radius * 0.6),
+                     outline=PANEL_TEXT + (200 - index * 40,), width=2)
+    for index in range(3):
+        px = x + w * (0.22 + index * 0.28)
+        draw.ellipse((px - 9, y + h * 0.86 - 9, px + 9, y + h * 0.86 + 9),
+                     fill=ACCENT + (255,))
+        draw.text((px, y + h * 0.86), str(index + 1), font=font, anchor='mm', fill=(10, 20, 28, 255))
+
+
+def _arrow(draw, center, vector, length, color):
+    cx, cy = center
+    ex, ey = cx + vector[0] * length, cy + vector[1] * length
+    draw.line([(cx, cy), (ex, ey)], fill=color, width=5)
+    size = length * 0.34
+    if vector[1]:
+        draw.polygon([(ex, ey), (ex - size * 0.8, ey - vector[1] * size),
+                      (ex + size * 0.8, ey - vector[1] * size)], fill=color)
+    else:
+        draw.polygon([(ex, ey), (ex - vector[0] * size, ey - size * 0.8),
+                      (ex - vector[0] * size, ey + size * 0.8)], fill=color)
+
+
+def settlement_panel(width, height, lines, footer='按 Esc 退出', dpi=96):
+    """结算：用时 / 钓到几条。只写两行数字，不做排行榜。"""
+    width, height = max(320, int(width)), max(240, int(height))
+    panel = Image.new('RGBA', (width, height), DIM + (168,))
+    draw = ImageDraw.Draw(panel)
+    card = min(width * 0.5, 520)
+    card_h = min(height * 0.42, 260)
+    left = (width - card) / 2
+    top = (height - card_h) / 2
+    draw.rounded_rectangle((left, top, left + card, top + card_h), radius=18,
+                           fill=PANEL_FILL + (242,), outline=ACCENT + (210,), width=2)
+    title_font = load_font(max(18, card_h * 0.13), bold=True)
+    body_font = load_font(max(13, card_h * 0.085))
+    draw.text((width / 2, top + card_h * 0.16), '全部钓完了', font=title_font, anchor='mm',
+              fill=ACCENT + (255,))
+    for index, line in enumerate(lines):
+        draw.text((width / 2, top + card_h * (0.40 + index * 0.16)), line, font=body_font,
+                  anchor='mm', fill=PANEL_TEXT + (255,))
+    draw.text((width / 2, top + card_h * 0.90), footer, font=body_font, anchor='mm',
+              fill=(150, 190, 214, 255))
+    return panel

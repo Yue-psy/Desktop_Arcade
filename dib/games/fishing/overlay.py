@@ -18,7 +18,11 @@
 ``fish-*``    每条鱼一个窗口，内容是预渲染的精灵                      换档位时才重贴
 ``line``      鱼线（贝塞尔），只在有竿线时存在                        每帧
 ``rod``       鱼竿，转到新角度才重画                                  按需
-``hook``      浮漂 + 涟漪                                          每帧
+``hook``      浮漂 + 涟漪 + 脉冲                                      每帧
+``arrow``     挣扎方向箭头                                            每帧
+``tension``   右侧张力条                                              变化时
+``toast``     提示条                                                  变化时
+``panel``     开局图解 / 结算（整幅）                                 状态切换时
 ============  ====================================================  ==========
 
 为什么鱼不画进一个大图层：50 条鱼每帧都要动，而「每帧重合成一块整屏区域」在本机要
@@ -78,6 +82,11 @@ ROD_LENGTH = 168
 ROD_BOX = ROD_LENGTH * 2 + 24
 CAST_REACH = 0.46          # 最远抛竿距离 = 工作区宽度 × 该比例（鱼竿有射程）
 HOOK_BOX = 200             # 浮漂层边长（涟漪最大直径装得下）
+ARROW_BOX = 96
+TENSION_WIDTH = 34
+TENSION_HEIGHT = 250
+TENSION_GAP = 26
+PANEL_NONE = ''
 
 
 def _load_icon(identity, size=48):
@@ -263,8 +272,14 @@ class FishingOverlay:
         self.round = None
         self.stage = None
         self.scene = None
+        self.guide = None
+        self.settlement = None
         self.hooked = None
+        self.flying = None
         self.effects = []
+        self.panel_key = None
+        self.tension_key = None
+        self.toast_key = None
         self.strip_sky = None
         self.strip_pier = None
         self.frame_samples = deque(maxlen=240)
@@ -295,6 +310,7 @@ class FishingOverlay:
                                '请在桌面右键菜单里勾选「查看 → 显示桌面图标」。')
         self.button = win32con.VK_RBUTTON if win32api.GetSystemMetrics(SM_SWAPBUTTON) \
             else win32con.VK_LBUTTON
+        self.font = scene_module.load_font(max(13, round(15 * primary[3] / 96)))
         self.register_class()
 
     # -- 准备（工作线程，COM 需要初始化）---------------------------------
@@ -317,6 +333,7 @@ class FishingOverlay:
             # 拥挤度必须在取图标之前定下来：它决定鱼多大、图标在白窗里多小。
             skin.configure(rules.crowd_scale(len(self.items)))
             self.icons = {item['id']: _load_icon(item['id'], skin.ICON_PX) for item in self.items}
+            self.guide = scene_module.guide_panel(self.width, self.height, self.scene.water_y)
             strip_top = self.scene.water_y - art.SURFACE_ABOVE
             height = art.strip_height()
             if wallpaper is not None:
@@ -405,6 +422,9 @@ class FishingOverlay:
             self.was_down = bool(win32api.GetAsyncKeyState(self.button) & 0x8000)
             self.create_layers()
             self.layers['scene'].upload(self.scene.image, *self.to_parent(0, 0))
+            self.layers['tension'].upload(
+                art.tension_bar(0.0, TENSION_WIDTH, TENSION_HEIGHT), *self.tension_pos(0.0))
+            self.upload_panel(self.guide, 'guide')
             # journal 里记下「被藏的图标层」：本进程被强杀时，看门狗读 journal 就能
             # 把 SysListView32 放回来（``LayoutSession.restore`` 认这个键）。
             from ...shell import atomic_json
@@ -436,6 +456,10 @@ class FishingOverlay:
         self.create_layer('line', self.line_frame((4, 4), (4, 4), (4, 4)), 0, 0).hide()
         self.create_layer('rod', art.rod(ROD_LENGTH, 0.0), 0, 0).hide()
         self.create_layer('hook', Image.new('RGBA', (HOOK_BOX, HOOK_BOX)), 0, 0).hide()
+        self.create_layer('arrow', art.arrow('up', ARROW_BOX), 0, 0).hide()
+        self.create_layer('tension', art.tension_bar(0.0, TENSION_WIDTH, TENSION_HEIGHT), 0, 0)
+        self.create_layer('toast', art.toast(' ', self.font), 0, 0).hide()
+        self.create_layer('panel', self.guide, 0, 0)
         self.stack()
 
     # 从底到顶的层序。**这一步不能省**：新建的子窗口默认落在兄弟窗口的顶部，
@@ -447,7 +471,8 @@ class FishingOverlay:
         """按「底 → 顶」的顺序把各层重新摞一遍（每次 HWND_TOP 都会置顶，所以顺序即结果）。"""
         order = [self.layers[name] for name in self.STACK if name in self.layers]
         order += list(self.fish_layers.values())
-        order += [self.layers[name] for name in ('line', 'rod', 'hook')
+        order += [self.layers[name] for name in
+                  ('line', 'rod', 'hook', 'arrow', 'tension', 'toast', 'panel')
                   if name in self.layers]
         for layer in order:
             if layer.hwnd:
@@ -512,6 +537,7 @@ class FishingOverlay:
             for layer in self.fish_layers.values():
                 layer.show()
             # 重新贴一次：分层窗口 hide/show 后内容还在，但位置/内容可能已落后一帧
+            self.tension_key = self.panel_key = self.toast_key = None
             self.rod_key = None
             diag.log('fishing: 回到水里')
         self.hidden = hidden
@@ -578,13 +604,24 @@ class FishingOverlay:
     def update_input(self, now, local):
         down = bool(win32api.GetAsyncKeyState(self.button) & 0x8000)
         pressed = down and not self.was_down
+        released = self.was_down and not down
         self.was_down = down
+        if self.panel_visible():
+            if pressed:
+                self.dismiss_panel(now)
+            return
         if self.round is None:
             return
         if pressed and not self.pointer_blocked(local):
             if (self.round.can_cast() and local[1] < self.scene.water_y - 6
                     and local[0] > 8):
                 self.begin_cast(local, now)
+            else:
+                self.round.press(local, now)
+        if down:
+            self.round.drag(local, now)
+        if released:
+            self.round.release(now)
 
     def pointer_blocked(self, local):
         """光标下面不是桌面就不吃这次点击。
@@ -632,6 +669,28 @@ class FishingOverlay:
                     diag.log(f'fishing cast: target=({target[0]:.0f},{target[1]:.0f}) '
                              f'casts={self.round.casts}')
         events = self.round.update(now, self.scene.water_y)
+        fight = self.round.fight
+        if fight is not None and self.round.state == rules.FIGHT:
+            # 箭头换了才记一行：真机验收的驱动脚本靠这一行知道该往哪边拖，
+            # 平时也是排查「为什么这一杆特别难」的唯一线索。
+            arrow = fight.note_arrow(now)
+            if arrow is not None:
+                diag.log(f'fishing arrow: direction={arrow} segments={fight.segments} '
+                         f'tension={fight.tension:.2f} species={fight.species}')
+        # 咬钩：挑离浮漂最近的那条鱼，鱼种决定「拼方向」还是「连点三下」
+        if self.round.bite_due:
+            bobber = self.round.bobber
+            fish = self.stage.nearest(bobber) if bobber else None
+            if fish is None:
+                diag.log(f'fishing nibble: 没有可咬钩的鱼（state={self.round.state} '
+                         f'bobber={bobber} fish={len(self.stage)}）')
+            else:
+                self.hooked = fish.identity
+                self.round.bite(fish.species, fish.identity, now, variety=fish.variety)
+                self.stage.hook(fish.identity, now)
+                self.add_effect('ripple', bobber, now, 0.9)
+                diag.log(f'fishing bite: species={fish.species} variety={fish.variety} '
+                         f'canvas={fish.size} bobber={bobber} fish={len(self.stage)}')
         self.handle_events(events, now)
         self.stage.update(now, dt, self.scene.water_bounds, self.round.bobber)
         self.effects = [effect for effect in self.effects if now - effect[2] < effect[3]]
@@ -641,6 +700,28 @@ class FishingOverlay:
             if event in ('splash', 'nibble'):
                 self.add_effect('splash' if event == 'splash' else 'ripple',
                                 self.round.bobber, now, 0.8 if event == 'splash' else 0.6)
+            elif event == 'bite':
+                self.add_effect('ripple', self.round.bobber, now, 0.8)
+            elif event == 'escape':
+                # 脱钩要在 diag 里留一行：真机验收靠它判断「张力满 → 鱼跑了」有没有发生。
+                diag.log(f'fishing escape: tension={self.round.escape_tension:.2f} '
+                         f'misses={self.round.misses} variety={self.round.escape_variety}')
+                if self.hooked:
+                    self.stage.escape(self.hooked, now)
+                self.hooked = None
+            elif event == 'land':
+                if self.hooked:
+                    fish = self.stage.take(self.hooked)
+                    self.flying = fish
+                    self.add_effect('splash', self.round.bobber, now, 0.6)
+                self.hooked = None
+            elif event == 'caught':
+                self.flying = None
+                view = self.round.view(now)
+                diag.log(f'fishing catch: caught={view["caught"]}/{view["total"]} '
+                         f'clock={view["clock"]} miss={view["misses"]}')
+            elif event == 'finish':
+                self.build_settlement(now)
 
     def add_effect(self, kind, point, now, seconds):
         if point is None:
@@ -649,7 +730,7 @@ class FishingOverlay:
 
     # -- 绘制 --------------------------------------------------------------
     def render(self, now):
-        for name in ('surface', 'rod', 'line', 'fish', 'hook'):
+        for name in ('surface', 'rod', 'line', 'fish', 'hook', 'arrow', 'tension', 'toast'):
             started = time.perf_counter()
             getattr(self, 'paint_' + name)(now)
             self.note_step(name, time.perf_counter() - started)
@@ -775,6 +856,13 @@ class FishingOverlay:
             if layer is None:
                 continue
             self.place_sprite(layer, fish.x, fish.y, self.sprite_for(fish))
+        if self.flying is not None:
+            # 上鱼弧线：同一条鱼换成沿抛物线飞，不再由 stage 管位置
+            point = self.round.landing_point(now)
+            layer = self.fish_layers.get(self.flying.identity)
+            if layer is not None and point is not None:
+                self.place_sprite(layer, point[0], point[1], self.sprite_for(self.flying))
+            return
         for identity, layer in self.fish_layers.items():
             if identity not in self.stage.fishes:
                 layer.hide()
@@ -797,13 +885,14 @@ class FishingOverlay:
     def paint_hook(self, now):
         layer = self.layers['hook']
         bobber = self.round.bobber
+        fight = self.round.fight
         if bobber is None:
             layer.hide()
             return
-        frame = self.hook_frame(now, bobber)
+        frame = self.hook_frame(now, bobber, fight)
         layer.upload(frame, *self.to_parent(bobber[0] - HOOK_BOX / 2.0, bobber[1] - HOOK_BOX / 2.0))
 
-    def hook_frame(self, now, bobber):
+    def hook_frame(self, now, bobber, fight):
         frame = Image.new('RGBA', (HOOK_BOX, HOOK_BOX), (0, 0, 0, 0))
         center = HOOK_BOX / 2.0
         for kind, point, started, seconds in self.effects:
@@ -823,11 +912,91 @@ class FishingOverlay:
                 splash.putalpha(splash.getchannel('A').point(lambda value: int(value * (1 - ratio))))
                 frame.paste(splash, (int(offset[0] - splash.width / 2),
                                      int(offset[1] - splash.height / 2)), splash)
-        bobber_image = art.bobber(0.0)
-        position = (int(center - bobber_image.width / 2.0),
-                    int(center - bobber_image.height / 2.0))
+        flash = 0.0
+        if fight is not None:
+            flash = max(fight.pulse(now), fight.feedback_strength(now) if fight.feedback == 'click' else 0.0)
+        sink = fight.sink if (fight is not None and fight.species == rules.LAZY) else 0.0
+        shake = 0.0
+        if fight is not None and self.round.state == rules.FIGHT:
+            shake = math.sin(now * 26.0) * (3.0 if fight.species == rules.COMMON else 1.5)
+        bobber_image = art.bobber(flash)
+        position = (int(center - bobber_image.width / 2.0 + shake),
+                    int(center - bobber_image.height / 2.0 + sink))
         frame.alpha_composite(bobber_image, position)
         return frame
+
+    def paint_arrow(self, now):
+        layer = self.layers['arrow']
+        fight = self.round.fight
+        direction = fight.arrow_at(now) if fight is not None else None
+        if direction is None or self.round.state != rules.FIGHT:
+            layer.hide()
+            return
+        progress = fight.arrow_progress(now)
+        fish = self.stage.fishes.get(self.hooked) if self.hooked else None
+        if fish is not None:
+            position = (fish.x, fish.y)
+            half = fish.half_extent
+        else:
+            position = self.round.bobber or (self.width / 2.0, self.scene.water_y + 60.0)
+            half = FISH_SIZE * 0.34
+        frame = art.arrow(direction, ARROW_BOX, progress=progress,
+                          hot=fight.feedback == 'segment')
+        x = position[0] - ARROW_BOX / 2.0
+        y = position[1] - half - ARROW_BOX * 0.72
+        layer.upload(frame, *self.to_parent(x, y))
+
+    def tension_pos(self, value):
+        x = self.width - TENSION_WIDTH - TENSION_GAP
+        y = self.scene.water_y + 26
+        return (x, y)
+
+    def paint_tension(self, now):
+        fight = self.round.fight
+        value = fight.tension if fight is not None else 0.0
+        key = (round(value * 100), self.round.state)
+        if key == self.tension_key:
+            return
+        self.tension_key = key
+        frame = art.tension_bar(value, TENSION_WIDTH, TENSION_HEIGHT)
+        self.layers['tension'].upload(frame, *self.to_parent(*self.tension_pos(value)))
+
+    def paint_toast(self, now):
+        layer = self.layers['toast']
+        message = self.round.message
+        if not message:
+            layer.hide()
+            self.toast_key = None
+            return
+        if message == self.toast_key:
+            return
+        self.toast_key = message
+        frame = art.toast(message, self.font)
+        x = (self.width - frame.width) / 2.0
+        y = self.height - 176.0
+        layer.upload(frame, *self.to_parent(x, y))
+
+    # -- 面板（开局图解 / 结算）-------------------------------------------
+    def panel_visible(self):
+        return self.panel_key in ('guide', 'settlement')
+
+    def upload_panel(self, frame, key):
+        """整幅面板只贴一次（1920×1040 的图每帧重贴就别想 60fps 了）。"""
+        self.panel_key = key
+        self.layers['panel'].upload(frame, *self.to_parent(0, 0))
+
+    def dismiss_panel(self, now):
+        """图解：点一下跳过。结算面板不在这里收 —— 它等玩家按 Esc。"""
+        if self.panel_key == 'guide':
+            self.panel_key = None
+            self.layers['panel'].hide()
+            diag.log('fishing: 图解已跳过')
+
+    def build_settlement(self, now):
+        view = self.round.view(now)
+        lines = view['settlement'] or [f'用时 {view["clock"]}', f'钓到 {view["caught"]} 条']
+        self.settlement = scene_module.settlement_panel(self.width, self.height, lines)
+        self.upload_panel(self.settlement, 'settlement')
 
     # -- 给工具条的一帧 ----------------------------------------------------
     def snapshot(self, now):
