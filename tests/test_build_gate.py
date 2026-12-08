@@ -265,7 +265,7 @@ class VersionResourceIdentityTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.text = VERSION_INFO.build_version_info('0.2.0')
+        cls.text = VERSION_INFO.build_version_info('0.3.0')
         # 允许字段折行（长字符串会跨两行），所以 key/value 之间的空白用 \s* 吃掉。
         cls.fields = dict(re.findall(r"StringStruct\(\s*'(\w+)',\s*'((?:[^'\\]|\\.)*)'\s*\)", cls.text))
 
@@ -301,9 +301,9 @@ class VersionResourceIdentityTests(unittest.TestCase):
     def test_the_fields_pinned_by_static_review_are_untouched(self):
         for key, expected in self.PINNED.items():
             self.assertEqual(self.fields[key], expected)
-        self.assertEqual(self.fields['FileVersion'], '0.2.0')
-        self.assertEqual(self.fields['ProductVersion'], '0.2.0')
-        self.assertEqual(self.fields['OriginalFilename'], 'DeskArcade-0.2.0-win-x64.exe')
+        self.assertEqual(self.fields['FileVersion'], '0.3.0')
+        self.assertEqual(self.fields['ProductVersion'], '0.3.0')
+        self.assertEqual(self.fields['OriginalFilename'], 'DeskArcade-0.3.0-win-x64.exe')
 
 
 class ProductArtifactNameTests(unittest.TestCase):
