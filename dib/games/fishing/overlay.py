@@ -1086,9 +1086,20 @@ class FishingOverlay:
         self.layers['surface'].upload(frame, *self.to_parent(0, top))
 
     def strip_frame(self, phase):
-        return art.surface_strip(self.width, self.scene.water_y - art.SURFACE_ABOVE,
-                                 self.scene.water_y, phase, self.strip_sky, self.strip_pier,
-                                 self.scene.pier[2])
+        """水面条：**套用和底图同一张暗角蒙版**。
+
+        不套的话，水线上方那 26px（水面条自己的高度）用的是原始壁纸，而它上面和下面
+        都已经被暗角压暗过 —— 结果就是横贯全屏的一条亮度台阶，一条新的「硬直线」。
+        1920×44 做一次 composite 约 1ms，而且是按相位桶缓存的（见 ``paint_surface``）。
+        """
+        top = self.scene.water_y - art.SURFACE_ABOVE
+        frame = art.surface_strip(self.width, top, self.scene.water_y, phase,
+                                  self.strip_sky, self.strip_pier, self.scene.pier[2])
+        box = (0, max(0, top), self.width, max(0, top) + frame.height)
+        mask = self.scene.vignette.crop(box)
+        if mask.size != frame.size:                     # 水线贴近顶边时裁片会短一截
+            return frame
+        return Image.composite(frame, scene_module.darken(frame, 0.62), mask)
 
     def line_endpoints(self, now):
         """鱼线的三个点（起点 / 控制点 / 终点）；没有线就返回 None。"""

@@ -124,6 +124,14 @@ class Scene:
         self.basket_origin = basket_origin
         # 鱼被拉上岸之后落在栈桥的哪个点上
         self.deck_point = deck_point
+        # 暗角蒙版（懒加载）：水面条要套用同一个，否则水线上方会出现亮度台阶
+        self._vignette = None
+
+    @property
+    def vignette(self):
+        if self._vignette is None:
+            self._vignette = vignette_mask(self.width, self.height)
+        return self._vignette
 
     @property
     def rod_tip(self):
@@ -653,17 +661,29 @@ def _paint_reflection(image, width, height, water_y, pier_box):
     image.paste(composed.convert('RGB'), (offset, water_y))
 
 
-def _paint_vignette(image, width, height):
-    """四角压暗：游戏画面需要一点暗角，否则壁纸太亮会抢主体。
+def vignette_mask(width, height):
+    """暗角蒙版：中间亮（236，几乎原样）、四角暗（0，压到 62% 亮度）。
 
-    注意 ``Image.composite(a, b, mask)`` 的语义是「mask 亮的地方取 a」，
-    所以蒙版必须是**中间亮、四角暗**：中间 236（几乎原样）、边缘 0（压到 62% 亮度）。
+    注意 ``Image.composite(a, b, mask)`` 的语义是「mask 亮的地方取 a」。
+
+    **这个蒙版要给两个地方用**：整张底图（:func:`_paint_vignette`）和每帧重画的
+    水面条（``overlay.strip_frame``）。水面条要是只贴原始壁纸、不压暗，水线上方
+    26px 就会出现一条横贯全屏的亮度台阶 —— 一条新的「硬直线」，正好是这一轮要
+    消灭的东西。
     """
+    width = max(1, int(width))
+    height = max(1, int(height))
     mask = Image.new('L', (max(1, width // 8), max(1, height // 8)), 0)
     draw = ImageDraw.Draw(mask)
     draw.ellipse((-width // 24, -height // 24, width // 8 + width // 24, height // 8 + height // 24),
                  fill=236)
-    mask = mask.filter(ImageFilter.GaussianBlur(5)).resize((width, height), Image.Resampling.BILINEAR)
+    mask = mask.filter(ImageFilter.GaussianBlur(5))
+    return mask.resize((width, height), Image.Resampling.BILINEAR)
+
+
+def _paint_vignette(image, width, height):
+    """四角压暗：游戏画面需要一点暗角，否则壁纸太亮会抢主体。"""
+    mask = vignette_mask(width, height)
     dark = darken(image, 0.62)
     image.paste(Image.composite(image, dark, mask), (0, 0))
 
