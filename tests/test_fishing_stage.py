@@ -168,57 +168,149 @@ class HookTests(unittest.TestCase):
 
 
 class LaneTests(unittest.TestCase):
-    """三条泳道 + 白窗排斥：图标不许被别的鱼压住。"""
+    """泳道 + 白窗排斥：图标不许被别的鱼压住。"""
 
-    def test_three_lanes_get_the_weighted_quota(self):
+    def test_six_lanes_get_the_weighted_quota(self):
         pool = make_stage(50)
-        counts = [0, 0, 0]
+        counts = [0] * rules.LANES
         for fish in pool:
             counts[fish.lane] += 1
         self.assertEqual(sum(counts), 50)
-        self.assertEqual(counts, [16, 18, 16])               # 权重 0.32/0.36/0.32 的配额
+        # 权重 0.13/0.17/0.20/0.20/0.17/0.13 的配额（中间两道最厚）
+        self.assertEqual(counts, [6, 9, 10, 10, 8, 7])
+        self.assertGreater(counts[len(counts) // 2], counts[0])
 
-    def test_fish_stay_inside_their_lane(self):
+    def test_fish_stay_inside_their_lane_slack(self):
+        """鱼在自己泳道中线附近上下游动，不超过 ``lane_slack`` 也不穿水线。"""
         pool = make_stage(50)
         now = 0.0
         for _ in range(240):
             now += 1 / 60.0
             pool.update(now, 1 / 60.0, BOUNDS)
             for fish in pool:
-                low, high = fish.lane_bounds
-                self.assertGreaterEqual(fish.y, low + fish.half_extent - 1e-6)
-                self.assertLessEqual(fish.y, high - fish.half_extent + 1e-6)
+                home = (fish.lane_bounds[0] + fish.lane_bounds[1]) * 0.5
+                self.assertLessEqual(abs(fish.y - home), fish.lane_slack + 1e-6,
+                                     f'{fish.identity} 跑出了泳道抖动区间')
+                self.assertGreaterEqual(fish.y, BOUNDS[1] + HALF - 1e-6)
+                self.assertLessEqual(fish.y, BOUNDS[3] - HALF + 1e-6)
 
-    def test_white_windows_do_not_overlap(self):
-        pool = make_stage(50)
-        now = 0.0
-        for _ in range(300):                 # 5 秒，让排斥收敛
-            now += 1 / 60.0
-            pool.update(now, 1 / 60.0, BOUNDS)
-            for fish in pool:
-                fish.x = min(max(fish.x, 40.0), BOUNDS[2] - 40.0)
-        limit = stage.WINDOW_RADIUS * 2.0 - 6.0    # 留 6px 收敛余量（鱼在往一起游）
-        fishes = list(pool)
-        for index, first in enumerate(fishes):
-            for second in fishes[index + 1:]:
-                if first.lane != second.lane:
-                    continue
-                distance = math.hypot(second.x - first.x, second.y - first.y)
-                self.assertGreaterEqual(distance, limit,
-                                        f'{first.identity} 与 {second.identity} 的白窗叠了')
+    def test_lane_slack_leaves_room_for_the_white_window(self):
+        """抖动幅度不能让相邻两道的鱼在竖直方向就够到 MIN_GAP 以内。"""
+        for band in (60.0, 79.8, 100.0, 160.0, 400.0):
+            slack = stage.lane_slack(band)
+            self.assertGreaterEqual(slack, 0.0)
+            self.assertLessEqual(2 * slack, max(0.0, band - stage.MIN_GAP) + 1e-9,
+                                 f'band={band} 的抖动 {slack} 会把相邻两道推到一起')
+        self.assertEqual(stage.lane_slack(stage.MIN_GAP * 0.5), 0.0)   # 泳道比白窗还窄
 
-    def test_lanes_split_the_water_into_thirds(self):
+    def test_lanes_split_the_water_evenly(self):
         pool = make_stage(9)
         lows = sorted({round(fish.lane_bounds[0], 3) for fish in pool})
-        self.assertEqual(len(lows), 3)
-        band = (BOUNDS[3] - BOUNDS[1]) / 3.0
-        for index in range(1, 3):
+        self.assertEqual(len(lows), rules.LANES)
+        band = (BOUNDS[3] - BOUNDS[1]) / rules.LANES
+        for index in range(1, len(lows)):
             self.assertAlmostEqual(lows[index] - lows[index - 1], band, places=2)
 
     def test_every_fish_has_a_tail_phase(self):
         pool = make_stage(20)
         for fish in pool:
             self.assertIn(fish.tail_phase, range(rules.TAIL_PHASES))
+
+
+def white_window_overlap(distance):
+    """两个白窗（半径 ``rules.WINDOW/2``）在中心距 ``distance`` 时的重叠面积。"""
+    radius = rules.WINDOW / 2.0
+    if distance >= 2 * radius:
+        return 0.0
+    return (2 * radius * radius * math.acos(distance / (2 * radius))
+            - distance / 2.0 * math.sqrt(max(0.0, 4 * radius * radius - distance * distance)))
+
+
+def worst_pair(pool):
+    """整池鱼里白窗叠得最狠的那一对：``(重叠面积, 中心距, 两条鱼)``。"""
+    fishes = list(pool)
+    area, gap, pair = 0.0, float('inf'), (fishes[0], fishes[1]) if len(fishes) > 1 else None
+    for index, first in enumerate(fishes):
+        for second in fishes[index + 1:]:
+            distance = math.hypot(second.x - first.x, second.y - first.y)
+            if distance < gap:
+                gap = distance
+                pair = (first, second)
+            area = max(area, white_window_overlap(distance))
+    return area, gap, pair
+
+
+class WhiteWindowTests(unittest.TestCase):
+    """**51 条同屏，白窗重叠面积必须为 0** —— 这条是硬验收，不靠看截图。
+
+    51 × 54px 白窗在 1920×620 的水面里只占 11.6% 的面积，几何上完全放得下；
+    会咬边是「分布集中」的问题（三条泳道把鱼压成三条横带、同带内又排在同一水平线上），
+    不是面积不够。所以这里直接驱动 ``build_stage`` + ``update``（不建窗口），跑 300 帧
+    逐帧核对**整片水**里的每一对鱼。
+    """
+
+    def test_51_fish_on_one_screen_never_overlap(self):
+        pool = make_stage(51)
+        now = 0.0
+        for frame in range(300):
+            now += 1 / 60.0
+            pool.update(now, 1 / 60.0, BOUNDS)
+            area, gap, pair = worst_pair(pool)
+            self.assertEqual(area, 0.0,
+                             f'第 {frame} 帧 {pair[0].identity} 与 {pair[1].identity} '
+                             f'的白窗叠了：中心距 {gap:.2f} < {rules.WINDOW}')
+        area, gap, pair = worst_pair(pool)
+        self.assertEqual(area, 0.0)
+        self.assertGreaterEqual(gap, rules.WINDOW - 1.0, '容差只有 1px')
+
+    def test_zero_overlap_at_full_desktop_geometry(self):
+        """真实桌面尺寸（1920 宽的水面、五种鱼各自的体形/半高）也要零重叠。"""
+        items = [{'id': f'C:/Users/someone/Desktop/图标 {index}.lnk'} for index in range(51)]
+        varieties = rules.variety_schedule(items)
+        sizes = [rules.body_box(variety, 1.0)[0] for variety in varieties]
+        halves = [rules.body_box(variety, 1.0)[2] / 2.0 for variety in varieties]
+        bounds = (0.0, 547.0, 1920.0, 1026.0)          # 1920×1032 工作区的水下部分
+        pool = stage.build_stage(items, bounds, 132, rng=random.Random(5),
+                                 varieties=varieties, sizes=sizes, halves=halves)
+        now = 0.0
+        for _ in range(300):
+            now += 1 / 60.0
+            pool.update(now, 1 / 60.0, bounds)
+            area, gap, pair = worst_pair(pool)
+            self.assertEqual(area, 0.0, f'{pair[0].identity}/{pair[1].identity} 中心距 {gap:.2f}')
+
+    def test_separation_keeps_up_with_the_frame_budget(self):
+        """排斥是每帧 60 次的事，必须在 0.5ms 以内（含三轮）。"""
+        import time
+        pool = make_stage(51)
+        for step in range(60):                          # 先跑一秒，进入稳态
+            pool.update(step / 60.0, 1 / 60.0, BOUNDS)
+        samples = []
+        for step in range(200):
+            started = time.perf_counter()
+            pool.separate()
+            samples.append((time.perf_counter() - started) * 1000.0)
+        samples.sort()
+        average = sum(samples) / len(samples)
+        p95 = samples[int(len(samples) * 0.95)]
+        self.assertLess(average, 0.5, f'separate 平均 {average:.3f}ms，超了 0.5ms 预算')
+        self.assertLess(p95, 0.5, f'separate p95 {p95:.3f}ms，超了 0.5ms 预算')
+
+    def test_spawn_is_spread_not_clumped(self):
+        """开局第一条就这么摊开：同一条泳道里相邻两条的中心距不许小于 MIN_GAP。
+
+        纯随机会聚成几坨（v0.2 的老毛病），靠排斥硬推开头两秒肉眼可见。
+        """
+        pool = make_stage(51)
+        by_lane = {}
+        for fish in pool:
+            by_lane.setdefault(fish.lane, []).append(fish)
+        for lane, members in by_lane.items():
+            members.sort(key=lambda fish: fish.x)
+            for first, second in zip(members, members[1:]):
+                self.assertGreaterEqual(
+                    second.x - first.x, stage.MIN_GAP,
+                    f'泳道 {lane} 里 {first.identity} 和 {second.identity} 出生时就挤在一起')
 
 
 

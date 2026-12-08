@@ -4,6 +4,7 @@
 立绘）。素材缺失时相关用例 skip，而不是让整套测试红掉：源码树里它一定在，被打包或
 被裁剪的环境里应该看到「跳过」而不是「坏了」。
 """
+import colorsys
 import os
 import unittest
 
@@ -168,6 +169,54 @@ class SceneTests(unittest.TestCase):
         if not has_portrait():
             self.skipTest('缺少 assets/angler.png')
         self.assertAlmostEqual(self.scene.angler.height, 720 * 0.20, delta=2)
+
+
+class WaterColourTests(unittest.TestCase):
+    """三段明度的关系是硬约束：浅滩最亮、中层次之、深沟最暗。
+
+    所有者这一轮只要求「浅滩换成小麦色」，中层与深沟一个字节都不许动。这条测试
+    直接量**合成之后**的像素，而不是比色值常量 —— 浅滩的强度一改，纸面上的色值
+    关系就不再等价于画面上的明度关系了。
+    """
+
+    @staticmethod
+    def band_means(image, water_y):
+        span = image.height - water_y
+        means = []
+        for low, high in ((0.13, 0.27), (0.45, 0.62), (0.88, 0.99)):
+            box = (int(image.width * 0.42), int(water_y + span * low),
+                   int(image.width * 0.62), int(water_y + span * high))
+            means.append(image.crop(box).resize((1, 1), Image.Resampling.BOX).getpixel((0, 0)))
+        return means
+
+    def test_the_three_bands_still_step_from_light_to_dark(self):
+        built = scene.build_scene(None, 1280, 720)
+        shallow, middle, deep = self.band_means(built.image, built.water_y)
+        self.assertGreater(max(shallow), max(middle), f'浅滩不比中层亮：{shallow} vs {middle}')
+        self.assertGreater(max(middle), max(deep), f'中层不比深沟亮：{middle} vs {deep}')
+        # 三段要拉得开，挤在一起水下就是一块平板
+        self.assertGreater(sum(shallow) - sum(middle), 30)
+        self.assertGreater(sum(middle) - sum(deep), 30)
+
+    def test_the_shallow_band_is_wheat_not_pool_blue(self):
+        """浅滩合成之后不能还是「一片偏青的蓝」—— 判据用红蓝通道的差。
+
+        改之前浅滩 R-B = -61、中层 -56：两眼一抹蓝，就是泳池。换成暖沙色以后浅滩
+        的 R-B 走到 -4 附近（低饱和的暖色压不过壁纸透出来的蓝，不可能变成 R>B 的
+        橙），相对中层暖了 50 多个通道值，画面上就是一层沙底浅水。
+        """
+        built = scene.build_scene(None, 1280, 720)
+        shallow, middle, deep = self.band_means(built.image, built.water_y)
+        warmth = lambda color: color[0] - color[2]
+        self.assertGreater(warmth(shallow), warmth(middle) + 30,
+                           f'浅滩还是冷的：{shallow} vs 中层 {middle}')
+        self.assertGreater(warmth(shallow), warmth(deep),
+                           f'浅滩比深沟还冷：{shallow} vs {deep}')
+        self.assertGreater(warmth(shallow), -30,
+                           f'浅滩色偏太蓝，看不出沙底：{shallow}')
+        hue, saturation, _ = colorsys.rgb_to_hsv(*(channel / 255.0 for channel in
+                                                   scene.SHALLOW_WATER))
+        self.assertLess(saturation, 0.30, '浅滩色值的饱和度必须压在 30% 以内')
 
 
 class SettlementTests(unittest.TestCase):
