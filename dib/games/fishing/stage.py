@@ -360,6 +360,35 @@ class Stage:
         return fish
 
 
+def _assign_lanes(water_bounds, halves, rng):
+    """把每条鱼分到哪条泳道：**大鱼进中间，小鱼靠上下两边**。
+
+    配额还是按 ``rules.LANE_WEIGHTS`` 切（谁分到几条是不变的），但「哪条鱼去哪个
+    位置」按体高排：最上面那条泳道被水线吃掉一块垂直空间，最下面那条被工作区底边
+    吃掉一块，只有中间几条能上下都用满。以前是纯洗牌，于是经常有鲨鱼（连背鳍 166px）
+    落到第一条道上，被水面顶到 y=630，和第二条道的鱼只剩三十来像素的竖直距离 ——
+    横向怎么推都补不回来，实测最近的一对卡在 57px，而目标是 66px。
+
+    同体高的鱼之间先洗一次牌，免得「第几条鱼」和泳道出现固定关系。
+    """
+    count = len(halves)
+    order = list(range(count))
+    rng.shuffle(order)
+    order.sort(key=lambda index: -halves[index])          # 稳定排序：同高的保持洗牌后的次序
+    quota = [rules.lane_for(index, count) for index in range(count)]
+    top, bottom = water_bounds[1], water_bounds[3]
+    band = max(1.0, (bottom - top) / max(1, rules.LANES))
+    # 泳道「宽裕度」= 中线到最近一条水界（水线 / 底边）的距离，越大越放得开
+    room = {lane: min(top + band * (lane + 0.5) - top,
+                      bottom - (top + band * (lane + 0.5)))
+            for lane in range(rules.LANES)}
+    slots = sorted(quota, key=lambda lane: -room[lane])   # 最宽裕的道排前面
+    lanes = [0] * count
+    for index, lane in zip(order, slots):
+        lanes[index] = lane
+    return lanes
+
+
 def build_stage(items, water_bounds, size, half_extent=None, rng=None, schedule=None,
                 varieties=None, sizes=None, halves=None):
     """按图标快照造一池鱼。
@@ -390,13 +419,11 @@ def build_stage(items, water_bounds, size, half_extent=None, rng=None, schedule=
         varieties = rules.variety_schedule(items)
     left, top, right, bottom = water_bounds
     count = len(items)
-    lanes = [rules.lane_for(index, count) for index in range(count)]
-    generator.shuffle(lanes)
-
     canvases = [sizes[index] if sizes else size for index in range(count)]
     halves = [halves[index] if halves else (half_extent if half_extent is not None
                                             else canvases[index] * 0.30)
               for index in range(count)]
+    lanes = _assign_lanes(water_bounds, halves, generator)
     # 左右留边按**最大的那条鱼**算：整条泳道用同一套格子，格子宽才有下界。
     margin_x = max(max(canvas / 2.0 for canvas in canvases), max(halves) + 8) + 4
     usable = max(1.0, (right - left) - 2 * margin_x)

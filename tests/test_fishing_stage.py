@@ -211,6 +211,22 @@ class LaneTests(unittest.TestCase):
         for index in range(1, len(lows)):
             self.assertAlmostEqual(lows[index] - lows[index - 1], band, places=2)
 
+    def test_big_fish_take_the_middle_lanes(self):
+        """最上面/最下面两条泳道被水线和底边吃掉一块垂直空间，留给小鱼。
+
+        鲨鱼连背鳍有 166px 高，落到第一条道上会被水面顶下去，和第二条道的鱼只剩
+        三十来像素的竖直距离 —— 横向怎么推都补不回来（实测最近的一对卡在 57px，
+        而目标是 COMFORT_GAP 66px）。
+        """
+        items = [{'id': f'icon-{index}'} for index in range(20)]
+        halves = [40.0, 55.0, 83.0, 70.0] * 5
+        pool = stage.build_stage(items, BOUNDS, SIZE, half_extent=HALF,
+                                 rng=random.Random(3), halves=halves)
+        edges = [fish.half_extent for fish in pool if fish.lane in (0, rules.LANES - 1)]
+        middle = [fish.half_extent for fish in pool if fish.lane == rules.LANES // 2]
+        self.assertTrue(edges and middle)
+        self.assertLessEqual(max(edges), min(middle), '大鱼没有被安排到中间的泳道')
+
     def test_every_fish_has_a_tail_phase(self):
         pool = make_stage(20)
         for fish in pool:
