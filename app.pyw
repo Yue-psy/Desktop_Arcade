@@ -48,7 +48,8 @@ def _selftest() -> int:
         # 子模块靠相对导入能带进来，但**仍然显式列出来**：真缺的时候报错会点名，
         # 而不是给一句「dib.games.fishing 导入失败」再去猜是哪个子模块。
         # （`pond` 已在 C 方案里删掉，别照旧清单往里加。）
-        'dib.games.fishing', 'dib.games.fishing.layout', 'dib.games.fishing.stage',
+        'dib.games.fishing', 'dib.games.fishing.scene', 'dib.games.fishing.art',
+        'dib.games.fishing.skin', 'dib.games.fishing.stage',
         'dib.games.fishing.overlay', 'dib.games.fishing.rules', 'dib.games.fishing.runner',
         'dib.shell', 'dib.panel', 'dib.art', 'dib.display', 'dib.diag',
         'dib.hotkeys', 'dib.instance', 'dib.paths', 'dib.balls', 'dib.body',
