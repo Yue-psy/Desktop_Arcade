@@ -9,6 +9,9 @@
 * **微笑弧线**：嘴在眼睛下面，一条向上的弧；
 * **白肚窗**：肚子正中一个白色圆窗（直径 = 48px 图标 + 两侧 7px 白边 = 62px），
   图标透过圆窗显示。圆窗四周有 2px 墨色「舷窗圈」，所以它看起来像嵌进去的。
+* **纵深三档**：后排的鱼体色向水色靠（``haze``）、饱和度 ×0.55、整体缩到 0.88 倍。
+  但**白窗和图标永远是原色** —— 雾化只改鱼身配色，图标是画完才贴上去的。缩到最后
+  一档图标是 42px（>40px 的下限），仍能认出是哪个文件。
 
 五个物种（草鱼 / 鲫鱼 / 鲤鱼 / 河豚 / 鲨鱼）不是同一张皮换颜色：体形比例、背鳍位置、
 尾鳍形状、鳍的颜色、身上的纹样（鲤鱼扇形鳞、鲨鱼鳃裂、河豚斑点+短刺、草鱼侧线、
@@ -61,33 +64,60 @@ PUFFER = rules.PUFFER
 SHARK = rules.SHARK
 
 # 每个物种一套配色：主体 / 亮部 / 肚皮 / 鳍 / 墨线 / 纹样。
+#
+# v0.3 第二轮：**去灰**。上一版五个物种都往灰橄榄方向跑（草鱼 82° 橄榄绿、鲫鱼
+# 饱和只有 0.17），缩到 110px 一排时五条鱼像五块脏抹布。这一版的做法是「先定色相
+# 再反解 RGB」—— 每物种的色相是有意排开的，保证相邻两种差 ≥25°（拼一排不会看混）：
+#
+#   草鱼 168°（青绿，不是橄榄）→ 鲫鱼 203°（冷银蓝）→ 鲤鱼 22°（暖橙）
+#   → 河豚 50°（亮米黄）→ 鲨鱼 214°（冷灰蓝，肚子泛白）
+#
+# 相邻色相角差：34.7° / 179.4° / 27.7° / 164.4°（单测
+# ``test_fishing_art.FishHueTests`` 守着）。饱和度普遍抬高 25~60%（鲫鱼原本 0.17，
+# 只提 25% 还是灰的，提到 0.24）；明度上河豚最亮（0.96）、鲨鱼最暗（0.54）。
 PALETTES = {
     GRASS_CARP: {
-        'body': (126, 142, 98, 255), 'light': (176, 192, 134, 255),
-        'belly': (232, 238, 212, 255), 'fin': (100, 118, 76, 255),
-        'ink': (24, 32, 22, 255), 'mark': (92, 108, 70, 255),
+        'body': (83, 143, 131, 255), 'light': (128, 177, 166, 255),
+        'belly': (233, 240, 239, 255), 'fin': (58, 114, 106, 255),
+        'ink': (28, 40, 37, 255), 'mark': (61, 100, 91, 255),
     },
     CRUCIAN: {
-        'body': (172, 166, 142, 255), 'light': (218, 212, 188, 255),
-        'belly': (246, 242, 228, 255), 'fin': (146, 138, 114, 255),
-        'ink': (38, 36, 30, 255), 'mark': (148, 140, 116, 255),
+        'body': (145, 173, 190, 255), 'light': (199, 223, 236, 255),
+        'belly': (241, 244, 247, 255), 'fin': (110, 134, 152, 255),
+        'ink': (33, 37, 40, 255), 'mark': (104, 123, 133, 255),
     },
     CARP: {
-        'body': (200, 132, 64, 255), 'light': (242, 190, 114, 255),
-        'belly': (252, 234, 200, 255), 'fin': (170, 102, 52, 255),
-        'ink': (56, 30, 14, 255), 'mark': (174, 106, 50, 255),
+        'body': (214, 106, 43, 255), 'light': (255, 165, 120, 255),
+        'belly': (250, 236, 227, 255), 'fin': (171, 77, 10, 255),
+        'ink': (40, 26, 17, 255), 'mark': (150, 76, 40, 255),
     },
     PUFFER: {
-        'body': (230, 206, 142, 255), 'light': (250, 236, 190, 255),
-        'belly': (252, 248, 230, 255), 'fin': (208, 180, 118, 255),
-        'ink': (68, 54, 24, 255), 'mark': (146, 120, 70, 255),
+        'body': (245, 224, 122, 255), 'light': (255, 238, 171, 255),
+        'belly': (254, 251, 238, 255), 'fin': (196, 182, 80, 255),
+        'ink': (40, 37, 26, 255), 'mark': (171, 156, 93, 255),
     },
     SHARK: {
-        'body': (98, 126, 150, 255), 'light': (148, 178, 202, 255),
-        'belly': (236, 244, 250, 255), 'fin': (76, 100, 122, 255),
-        'ink': (18, 30, 42, 255), 'mark': (80, 104, 126, 255),
+        'body': (80, 105, 138, 255), 'light': (123, 146, 171, 255),
+        'belly': (238, 240, 243, 255), 'fin': (56, 76, 110, 255),
+        'ink': (28, 33, 40, 255), 'mark': (59, 77, 96, 255),
     },
 }
+
+# 纵深三档：``(雾化强度, 饱和度倍率, 缩放)``。
+#
+# 白窗零重叠（``stage.separate``）解决的是「图标被压住」，解决不了「一坨」——
+# 51 条鱼在同一个平面上互不重叠，看起来仍然是一张挤满的网。真正让叠压读起来像
+# 纵深的是这三档：后排的鱼更小、更淡、压在水色后面，交叠处自然成「前后关系」。
+#
+# **雾化只降对比度，不降白窗的不透明度**：白窗里的图标是识别对象，见 :func:`_fog`。
+DEPTH_BANDS = 3
+DEPTH_LOOKS = ((0.00, 1.00, 1.00),     # 最前：原色原大
+               (0.26, 0.78, 0.94),     # 中景
+               (0.52, 0.55, 0.88))     # 最后：饱和度 ×0.55、缩到 88%
+# 雾化时向哪个颜色靠：中层的海水色（不是天空色，也不是浅滩的暖色）—— 后排的鱼
+# 本来就该和它背后的水一个调子。
+HAZE_COLOR = (34, 92, 122)
+
 
 # 满员（拥挤度 1.0）时的体高基准由规则层给（64px = 白窗 54 + 上下各 5px 描边）。
 BODY_HEIGHT = rules.BODY_HEIGHT
@@ -114,6 +144,10 @@ VENTRAL = {
     PUFFER: (0.34, 0.50, 0.40, 0.18),
     SHARK: (0.26, 0.46, 0.34, 0.30),
 }
+# 腹部浅色带的高度：从体中线往下这一段开始泛白（占半高的比例，0.5 = 正好半个身子）。
+# 鲨鱼给到 0.62 —— 「整条鲨鱼一个灰度」是所有者点名的问题，冷灰蓝的背 + 明显泛白的
+# 肚子才认得出是鲨鱼。其余四种给 0.42~0.52，只是让鱼身不要一块平涂。
+BELLY_LIFT = {GRASS_CARP: 0.46, CRUCIAN: 0.50, CARP: 0.44, PUFFER: 0.52, SHARK: 0.66}
 
 
 def configure(crowd=1.0):
@@ -131,6 +165,43 @@ def configure(crowd=1.0):
 
 def palette(species):
     return PALETTES.get(species, PALETTES[CRUCIAN])
+
+
+def depth_level(depth):
+    """``depth`` ∈ [0, 1]（1 = 最靠近镜头）→ 纵深刻 0/1/2（0 = 最前）。"""
+    value = rules.clamp(float(depth), 0.0, 1.0)
+    return min(DEPTH_BANDS - 1, int((1.0 - value) * DEPTH_BANDS))
+
+
+def depth_scale(level):
+    """这一档的精灵缩放（0.88 ~ 1.00）—— ``overlay`` 拿它算贴着不放大的图标。"""
+    return DEPTH_LOOKS[int(level) % DEPTH_BANDS][2]
+
+
+def _fog(colors, haze, sat):
+    """按纵深把一套体色往水色靠：先压饱和（向灰），再向 ``HAZE_COLOR`` 混。
+
+    只作用在**鱼身配色**上，白窗和图标不经过这里 —— 白窗是直接写死纯白 + 墨圈的
+    （见 :func:`_draw_window`），图标是画完之后才贴的。所以后排的鱼再怎么淡，
+    肚子里那个文件图标还是原色，认得出是谁。
+    """
+    if haze <= 0.0 and sat >= 1.0:
+        return colors
+    fogged = {}
+    for key, rgba in colors.items():
+        red, green, blue = rgba[0], rgba[1], rgba[2]
+        grey = 0.299 * red + 0.587 * green + 0.114 * blue
+        red = grey + (red - grey) * sat
+        green = grey + (green - grey) * sat
+        blue = grey + (blue - grey) * sat
+        red += (HAZE_COLOR[0] - red) * haze
+        green += (HAZE_COLOR[1] - green) * haze
+        blue += (HAZE_COLOR[2] - blue) * haze
+        fogged[key] = (int(max(0, min(255, round(red)))),
+                       int(max(0, min(255, round(green)))),
+                       int(max(0, min(255, round(blue)))), rgba[3])
+    return fogged
+
 
 
 def label(species):
@@ -178,18 +249,26 @@ def _box(species):
 
 
 # --------------------------------------------------------------------------- 对外
-def sprite(icon_rgba, angle, species, size, mirror=False, phase=0):
+def sprite(icon_rgba, angle, species, size, mirror=False, phase=0, depth=1.0):
     """画一条鱼：``size`` 见方的画布，头朝右（或按 ``mirror`` 朝左），转 ``angle`` 度。
 
     ``phase`` 是尾鳍姿态（0 中 / 1 上 / 2 下），摆尾频率由 ``rules.TAIL_HZ`` 决定 ——
     五种鱼摆尾快慢不同，这是「不看颜色也能认出是谁」的第二条线索。
 
+    ``depth`` ∈ [0, 1]：1 = 最靠近镜头，画原始大小；越靠后越小越淡（见
+    :data:`DEPTH_LOOKS`）。**画布边长会跟着缩**（0.88 档是 141²而不是 160²），
+    调用方按 ``sprite.size`` 定位即可，不要假设它等于 ``size``。
+
     纯函数（不读文件）：同一组参数永远得到同一张图 —— ``overlay`` 靠这一点把结果
     缓存进自己的表里。
     """
     phase = int(phase) % rules.TAIL_PHASES
-    body = body_canvas(species, round(float(angle)), int(size), bool(mirror), phase).copy()
-    return _place_icon(body, icon_rgba, angle, size, mirror)
+    level = depth_level(depth)
+    scale = DEPTH_LOOKS[level][2]
+    body = body_canvas(species, round(float(angle)), int(size), bool(mirror), phase,
+                       level).copy()
+    canvas = max(1, int(round(int(size) * scale)))
+    return _place_icon(body, icon_rgba, angle, canvas, mirror, grow=scale)
 
 
 def big_sprite(icon_rgba, species, factor=2.2, phase=0):
@@ -208,8 +287,8 @@ def big_sprite(icon_rgba, species, factor=2.2, phase=0):
     return _place_icon(frame, icon_rgba, 0.0, canvas, False, grow=float(factor))
 
 
-@lru_cache(maxsize=320)
-def body_canvas(species, angle, size, mirror=False, phase=0):
+@lru_cache(maxsize=460)
+def body_canvas(species, angle, size, mirror=False, phase=0, level=0):
     """鱼身（不含图标），带缓存。返回的对象**不能被调用方修改**（用前先 copy）。
 
     缓存键里有 ``phase``：三条尾鳍姿态各一份。容量必须盖住**整个工作集**：
@@ -217,13 +296,19 @@ def body_canvas(species, angle, size, mirror=False, phase=0):
     **共用**的。实测 160 时刚好卡在边界上抖动 —— 每帧都有一条鱼撞上淘汰，重新画一张
     480² 的鱼身要 3.9ms，`fish` 那一步就常年停在 4ms。放到 320 之后工作集全部命中，
     内存代价约 25MB（平均一张 170²×4 ≈ 115KB），换回来的是整帧预算。
+
+    v0.3 第二轮加了 ``level``（纵深三档），工作集变成 450 —— 容量跟着提到 460，
+    否则每帧都有一档被淘汰（这批缓存的价值全在「不重画」，淘汰一次就是 3.9ms）。
     """
     size = max(int(WINDOW_PX) + 18, int(size))
-    frame = _render(species, size, int(phase) % rules.TAIL_PHASES)
+    level = int(level) % DEPTH_BANDS
+    scale = DEPTH_LOOKS[level][2]
+    canvas = max(1, int(round(size * scale)))
+    frame = _render(species, size, int(phase) % rules.TAIL_PHASES, grow=scale, level=level)
     if angle:
         # rotate() 正角是逆时针；屏幕坐标 y 向下，所以「头朝下（正角）」要传负的旋转量。
         frame = frame.rotate(-float(angle), resample=Image.Resampling.BICUBIC,
-                             center=(size / 2.0, size / 2.0))
+                             center=(canvas / 2.0, canvas / 2.0))
     if mirror:
         frame = frame.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
     return frame
@@ -267,14 +352,17 @@ def circle_mask(diameter):
 
 
 # --------------------------------------------------------------------------- 画
-def _render(species, size, phase=0, grow=1.0):
+def _render(species, size, phase=0, grow=1.0, level=0):
     """在 2× 画布上把一条鱼画出来，再缩回 ``size * grow``。
 
     所有几何量都按 **1× 像素** 传进来，由 ``point()`` 统一乘超采样倍数 ——
     否则会出现「乘了两次」的经典错误（鱼被放大 2×、超出画布变成一个大方块）。
 
-    ``grow`` 是战利品卡用的整体倍率：它同时放大画布、体长体高、描边宽度和白窗，
-    所以大图和小图是**同一个造型**，不是把缩略图拉大。
+    ``grow`` 是整体倍率：战利品卡的 2.2× 大图用它，纵深后排鱼的 0.88× 也用它，
+    它同时放大/缩小画布、体长体高、描边宽度和白窗，所以不同大小是**同一个造型**，
+    不是把缩略图拉大。
+
+    ``level`` 只改配色（雾化 + 压饱和），不改几何 —— 白窗和图标不受影响。
     """
     sample = SUPERSAMPLE
     grow = max(0.2, float(grow))
@@ -282,7 +370,8 @@ def _render(species, size, phase=0, grow=1.0):
     span = canvas * sample
     big = Image.new('RGBA', (span, span), (0, 0, 0, 0))
     draw = ImageDraw.Draw(big)
-    colors = palette(species)
+    haze, sat, _ = DEPTH_LOOKS[int(level) % DEPTH_BANDS]
+    colors = _fog(palette(species), haze, sat)
     length, height = body_of(species, size)
     length *= grow
     height *= grow
@@ -303,6 +392,7 @@ def _render(species, size, phase=0, grow=1.0):
     body = _body_shape(length, height, nose)
     draw.polygon([point(x, y) for x, y in body], fill=colors['body'])
     _stroke(draw, point, body, ink, line)
+    _draw_belly(draw, species, colors, point, length, height, nose)
     _draw_markings(draw, species, colors, point, length, height, ink, line, nose)
     _draw_pectoral(draw, species, colors, point, length, height, ink, line, grow)
     _draw_window(draw, colors, point, ink, sample, grow)
@@ -405,6 +495,38 @@ VENTRAL = {
 
 def _x_of(u, length):
     return -length / 2.0 + u * length
+
+
+def _draw_belly(draw, species, colors, point, length, height, nose):
+    """腹部浅色带：背深腹浅，鱼身才不是一块平涂。
+
+    上一版 ``PALETTES`` 里一直留着一个 ``belly`` 键，但**没有任何地方用它** ——
+    所以五条鱼都是单色平涂，鲨鱼尤其明显（整条一个灰度）。这里补上：沿下半轮廓
+    铺两层半透明的浅色（外层淡、内层更实），边缘贴着轮廓的 97%，不会漏到描边外。
+    """
+    lift = BELLY_LIFT.get(species, 0.46)
+    steps = 36
+    # 直接把「体色 → 肚皮色」的中间色算出来填实色，而不是叠半透明层：ImageDraw 往
+    # RGBA 上画是不做 alpha 合成的（写进去就是那个 alpha），半透明填会把鱼身戳个洞。
+    # 这条带子整个落在鱼身内部，所以「叠半透明」和「填预混色」结果一样。
+    for start, ratio in ((1.0 - 2.0 * lift, 0.40), (1.0 - lift, 0.70)):
+        tint = _mix(colors['body'][:3], colors['belly'][:3], ratio)
+        band = []
+        for index in range(steps + 1):
+            u = 0.02 + 0.96 * index / steps
+            half = height / 2.0 * _profile(u, nose)
+            band.append((-length / 2.0 + u * length, half * max(-0.9, start)))
+        for index in range(steps, -1, -1):
+            u = 0.02 + 0.96 * index / steps
+            half = height / 2.0 * _profile(u, nose)
+            band.append((-length / 2.0 + u * length, half * 0.97))
+        draw.polygon([point(x, y) for x, y in band], fill=tint + (255,))
+
+
+def _mix(first, second, ratio):
+    ratio = max(0.0, min(1.0, float(ratio)))
+    return tuple(int(round(first[index] + (second[index] - first[index]) * ratio))
+                 for index in range(3))
 
 
 def _draw_fins(draw, species, colors, point, length, height, ink, line):

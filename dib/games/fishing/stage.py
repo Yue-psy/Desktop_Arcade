@@ -43,36 +43,35 @@ MIN_GAP = WINDOW_RADIUS * 2.0        # 两个白窗中心的最小距离（含 4
 COMFORT_GAP = MIN_GAP + 8.0
 SEPARATION = 0.62        # 每轮最多消掉这么多重叠比例（一轮推完会肉眼可见地抖）
 SEPARATION_ROUNDS = 3    # 每帧三轮：(1-0.62)^3 = 5.5%，残差压到 1px 以内
-# 泳道里的垂直抖动：不能超过「两条相邻泳道还留得出 COMFORT_GAP」的余量，否则相邻两道
-# 的鱼会在竖直方向撞上。band 约 80px 时这里给出 ±7px，够鱼上下游动了。
-LANE_SLACK_RATIO = 0.34
-
+# 泳道是**游动偏好**，不是硬夹子。上一版把鱼硬夹在自己那条带子里，于是 51 条鱼被压成
+# 六条横带、下半屏经常空着；现在只给一个「软回位」：超出自由区之后慢慢往回飘。
+LANE_SOFT_RATIO = 0.55   # 自由区半径（占一条泳道高度）：band 80px → ±44px
+LANE_PULL = 26.0         # 往回飘的速度上限（px/s）—— 慢到看不出来是「被拽回去」
+# 纵深：每条鱼一个 depth ∈ [0,1]（1 = 最靠近镜头），出生按低差异序列摊开，
+# 之后用一条 40~130 秒的正弦缓慢起伏（横着游的鱼不会突然「前后跳」）。
+DEPTH_SWING = (0.05, 0.13)       # 起伏幅度
+DEPTH_RATE = (0.05, 0.16)        # 角速度（rad/s）→ 周期 39~126 秒
 
 
 def lane_slack(band):
-    """一条泳道里鱼能上下偏离中线多少（px）。
+    """一条泳道里鱼能自由上下多少（px）—— 超过这个距离才开始往回飘。
 
-    两个上限取小：``band*LANE_SLACK_RATIO``（太自由就不像「分道」了）和
-    ``(band-COMFORT_GAP)*0.45``（再大一点，相邻两道的鱼就会在竖直方向够到
-    ``COMFORT_GAP`` 以内，白窗又会咬边）。band 比 COMFORT_GAP 还窄时返回 0 ——
-    那就老老实实排在行上。
+    注意这是**软**边界：``separate()`` 才是「白窗不许重叠」的硬保证。所以这里不需要
+    保证「相邻两道的自由区不重叠」（那会把鱼重新压成横带），只要自由区比鱼身大一点，
+    鱼在自己那条带子里上下游动时不会一直被拽。
     """
-    return max(0.0, min(band * LANE_SLACK_RATIO, (band - COMFORT_GAP) * 0.45))
+    return max(0.0, band * LANE_SOFT_RATIO)
 
 
-def spread(count, salt=0.0):
-    """把 ``count`` 条鱼在 [0, 1) 上摊开：每个单元一条，单元内偏一个黄金比小数。
-
-    纯随机会聚成一团（v0.2 的老毛病），等距排列又像列队。切单元保证**任意两条鱼的
-    间距 ≥ 0.66 个单元宽**（抖动幅度 ±0.17 单元），单元内再抖一下消掉机械感；
-    ``salt`` 让不同泳道、不同轴的抖动序列互不相同。
-    """
-    count = max(1, int(count))
-    offsets = []
-    for index in range(count):
-        wobble = ((index * 0.6180339887498949 + salt) % 1.0 - 0.5) * 0.34
-        offsets.append((index + 0.5 + wobble) / count)
-    return offsets
+def halton(index, base):
+    """第 ``index`` 个 low-discrepancy 采样（``index`` 从 1 起）。"""
+    value, fraction = 0.0, 1.0
+    index = max(1, int(index))
+    while index > 0:
+        fraction /= base
+        value += fraction * (index % base)
+        index //= base
+    return value
 
 
 def _by_y(fish):
@@ -93,7 +92,7 @@ class Fish:
 
     def __init__(self, identity, species, x, y, heading, speed, size, rng,
                  state=SWIM, since=0.0, half_extent=None, variety=None, lane=0,
-                 lane_bounds=None, lane_slack_px=0.0):
+                 lane_bounds=None, lane_slack_px=0.0, depth=1.0):
         self.identity = identity
         self.species = species
         self.variety = variety or 'crucian'
@@ -106,13 +105,21 @@ class Fish:
         # 鱼身**可见部分**的半高：精灵画布比方块大一圈（留旋转余量），
         # 不能拿画布半高当边界，否则鱼会悬在水线下面老远。
         self.half_extent = float(half_extent if half_extent is not None else size * 0.34)
-        # 泳道：整片水切成若干条带子，鱼只在自己那条带子的中线附近上下游动。
-        # ``lane_slack`` 是中线的上下抖动幅度；0 表示「就排在行上」。
+        # 泳道：整片水切成若干条带子，鱼倾向于在自己那条带子附近上下游动。
+        # ``lane_slack`` 是自由区半径 —— **不是硬边界**，只在超出之后施加一个很轻的
+        # 回位漂移（见 :meth:`swim`）。0 表示不施加任何偏好。
         self.lane = int(lane)
         self.lane_bounds = tuple(lane_bounds) if lane_bounds else None
         self.lane_slack = float(lane_slack_px)
         self.lane_home = ((self.lane_bounds[0] + self.lane_bounds[1]) * 0.5
                           if self.lane_bounds else None)
+        # 纵深：1 = 最靠近镜头。出生位置由 ``build_stage`` 的低差异序列给，之后
+        # 沿一条慢正弦起伏（``drift_depth``），不会一帧一跳。
+        self.depth_base = float(depth)
+        self.depth = float(depth)
+        self.depth_swing = rng.uniform(*DEPTH_SWING)
+        self.depth_rate = rng.uniform(*DEPTH_RATE)
+        self.depth_phase = rng.uniform(0.0, math.tau)
         self.state = state
         self.since = float(since)
         self.rng = rng
@@ -135,25 +142,30 @@ class Fish:
         return self.vx < 0
 
     def limits(self, water_top, water_bottom):
-        """这条鱼 y 的合法范围 ``(低, 高)``：泳道抖动区间 ∩ 水面/底边留给鱼身的位置。
+        """这条鱼 y 的合法范围 ``(低, 高)``：水面到水底，各让开半个鱼身。
 
-        旧版用「泳道上下界各内缩半个鱼身」，遇到「鱼比泳道还高」时会算出 ``低 > 高``，
-        兜底的 ``max(top+1, ...)`` 把整条鲨鱼钉死在泳道顶下方 —— 同道的几条鲨鱼 y
-        完全相同，横向怎么推都排不开。现在这种挤爆的情况直接**钉在泳道中线**（再被水面/
-        底边修正一次），至少上下相邻的道之间仍然差着一整个 band。
+        v0.3 第二轮**去掉了泳道硬夹**。上一版这里返回「泳道中线 ± lane_slack」，
+        于是 51 条鱼被压成六条横带、水面下第一道和底边上那两道还因为鱼比泳道高被
+        钉死在中线上（同道的几条鱼 y 完全相同，横向怎么推都排不开）。现在这里只
+        管「不许出水线、不许钻到任务栏底下」，泳道降级成 :meth:`swim` 里的一条
+        很轻的回位漂移。
         """
         low = water_top + self.half_extent
         high = water_bottom - self.half_extent
         if high < low:
             high = low = (water_top + water_bottom) * 0.5
-        if self.lane_home is None or self.lane_slack <= 0.0:
-            return low, high
-        lane_low = max(low, self.lane_home - self.lane_slack)
-        lane_high = min(high, self.lane_home + self.lane_slack)
-        if lane_low <= lane_high:
-            return lane_low, lane_high
-        middle = min(max(self.lane_home, low), high)     # 泳道被水面/底边挤没了
-        return middle, middle
+        return low, high
+
+    def drift_depth(self, now):
+        """纵深厚度的缓慢起伏：一条 40~130 秒的正弦，幅度 ±0.05~0.13。
+
+        慢到玩家不会注意到「鱼在前后动」，但足够让同一条鱼在几十秒里换一次纵深档
+        （``overlay`` 的绘制顺序跟着它变），整池鱼的前后关系一直在慢慢洗牌。
+        """
+        self.depth = min(1.0, max(0.0, self.depth_base
+                                  + self.depth_swing * math.sin(now * self.depth_rate
+                                                                 + self.depth_phase)))
+
 
     # -- 运动 --------------------------------------------------------------
     def swim(self, now, dt, bounds):
@@ -187,6 +199,23 @@ class Fish:
             self.heading = abs(self.heading)
             self.target_heading = self.heading
         self._velocity()
+        self._lane_pull(dt)
+        self.y = min(max(self.y, low), high)      # 回位漂移也不许把鱼拽出水/出底
+
+    def _lane_pull(self, dt):
+        """泳道的「游动偏好」：离自己那条带子太远时，很轻地往回飘。
+
+        只加在 y 上、不改朝向 —— 改朝向会让鱼像被线牵着走，加一点点竖直漂移看起来
+        只是「这条鱼想回自己那片水域」。速度上限 26px/s，比最慢的懒鱼还慢，肉眼
+        基本察觉不到，但它保证了 51 条鱼不会全都聚到某个角落去。
+        """
+        if self.lane_home is None or self.lane_slack <= 0.0:
+            return
+        drift = self.lane_home - self.y
+        if abs(drift) <= self.lane_slack:
+            return
+        step = min(LANE_PULL, (abs(drift) - self.lane_slack) * 1.6) * dt
+        self.y += math.copysign(step, drift)
 
     def _turn_toward(self, current, target, step):
         """把 ``current`` 朝 ``target`` 转最多 ``step`` 弧度（走最短的那一侧）。"""
@@ -281,7 +310,18 @@ class Stage:
                 if now - fish.since >= ESCAPE_SECONDS:
                     fish.state = SWIM
                     fish.speed = fish.rng.uniform(*SPEED.get(fish.species, SPEED['common']))
+        for fish in list(self.fishes.values()):
+            fish.drift_depth(now)
         self.separate()
+
+    def settle(self, rounds=6):
+        """开局先把出生点推到互不咬边，别让玩家看见「头两秒自己挤开」。
+
+        一帧本来就跑三轮，所以这只是把前两秒的活提前做完（每轮约 0.12ms，
+        六轮不到 1ms，只在建池时跑一次）。
+        """
+        for _ in range(max(0, int(rounds))):
+            self.separate()
 
     def separate(self):
         """白窗排斥：任意两条鱼的图标窗口不许重叠。
@@ -400,14 +440,15 @@ def build_stage(items, water_bounds, size, half_extent=None, rng=None, schedule=
     ``sizes`` 是每条鱼的画布边长（体形倍率 + 拥挤度算出来的），缺省全用 ``size``；
     ``halves`` 是每条鱼**可见部分**的半高（含背鳍），缺省按画布比例估。
 
-    泳道：整片水竖着切成 ``rules.LANES`` 条（现在六条），配额按 ``rules.LANE_WEIGHTS``
-    分，分完再洗牌 —— 不然「第 1、7、13 条都在最上面」会看得出规律。每条鱼只在自己
-    那条带子的中线附近上下游动（幅度见 :func:`lane_slack`），跨道靠白窗排斥兜住
-    （见 :meth:`Stage.separate`）。
+    **出生点铺满整个水下矩形，不再按泳道撒点。** 上一版「每条泳道横向切片」正是
+    「鱼全挤在上半屏、下面三分之一是空的」的元凶：几条横带把可用高度分完了，带内又
+    只有 ±7px 抖动，纵向就只剩几条线。现在用 Halton 低差异序列（x 取 base 2、y 取
+    base 3、纵深取 base 5），把 51 条鱼均匀铺满整个矩形 —— 任意一段高度、任意一段
+    宽度里的条数都接近平均值；再抖 ±0.6% 消掉格子感。
 
-    出生点**不用纯随机**：纯随机在 51 条时会聚成几坨，开局头两秒全靠排斥硬推开，
-    推的过程肉眼可见。做法是把每条泳道横着切成「每条鱼一个格子」，格子顺序用黄金比
-    小数错开（不是从左到右排队），格子里再抖 ±17% —— 间距有下界，看起来又不整齐。
+    泳道降级成**游动偏好**（见 :meth:`Fish._lane_pull`）：``_assign_lanes`` 的配额与
+    「大鱼进中间」照旧，但它只决定这条鱼平时爱待在哪一带，不再夹死 y。硬保证只有一个：
+    白窗不许重叠（:meth:`Stage.separate`）。
     """
     generator = rng if rng is not None else random.Random()
     items = list(items)
@@ -424,49 +465,49 @@ def build_stage(items, water_bounds, size, half_extent=None, rng=None, schedule=
                                             else canvases[index] * 0.30)
               for index in range(count)]
     lanes = _assign_lanes(water_bounds, halves, generator)
-    # 左右留边按**最大的那条鱼**算：整条泳道用同一套格子，格子宽才有下界。
+    # 左右留边按**最大的那条鱼**算：整片水用同一套采样点，格子宽才有下界。
     margin_x = max(max(canvas / 2.0 for canvas in canvases), max(halves) + 8) + 4
-    usable = max(1.0, (right - left) - 2 * margin_x)
+    usable_x = max(1.0, (right - left) - 2 * margin_x)
+    usable_y = max(1.0, bottom - top)
     band = max(1.0, (bottom - top) / max(1, rules.LANES))
     slack = lane_slack(band)
 
-    members = {lane: [] for lane in range(rules.LANES)}
-    for index in range(count):
-        members[lanes[index]].append(index)
-
-    places = [None] * count
-    for lane, group in members.items():
-        if not group:
-            continue
-        # 每条泳道整体左右错开一点，五、六条道都不对齐，才不会看出「一行一行」。
-        phase = (lane * 0.37) % 1.0
-        shares = spread(len(group), salt=phase)
-        for order, index in enumerate(group):
-            x = left + margin_x + shares[order] * usable
-            # 垂直偏移走另一条序列（和 x 的抖动互不相关），同道的鱼才不会排成一条斜线
-            offset = ((order * 0.7548776662466927 + phase * 1.7) % 1.0) * 2.0 - 1.0
-            places[index] = (x, offset)
+    # 谁先落位也洗一下：否则「第 1 条鱼永远在 (0.50, 0.33)」这种规律会被看出来。
+    slots = list(range(count))
+    generator.shuffle(slots)
 
     fishes = []
     lane_bounds_of = {lane: (top + band * lane, top + band * (lane + 1))
                       for lane in range(rules.LANES)}
+    # 采样点按「洗过的顺序」分配，但鱼本身仍然按 ``items`` 的次序建 —— 外面（species /
+    # variety / sizes 的下标、单测里的 zip）都依赖「第 index 条鱼对应第 index 个图标」。
+    places = [None] * count
+    for slot, index in enumerate(slots):
+        point = slot + 1
+        places[index] = (
+            left + margin_x + (halton(point, 2) + generator.uniform(-0.004, 0.004)) * usable_x,
+            top + (halton(point, 3) + generator.uniform(-0.006, 0.006)) * usable_y,
+            min(1.0, max(0.0, halton(point, 5) + generator.uniform(-0.02, 0.02))),
+        )
     for index, item in enumerate(items):
         species = schedule[index % len(schedule)]
         variety = varieties[index % len(varieties)]
         lane = lanes[index]
         lane_bounds = lane_bounds_of[lane]
-        x, offset = places[index]
+        x, y, depth = places[index]
         house = Fish(
-            identity=item['id'], species=species, x=x, y=(lane_bounds[0] + lane_bounds[1]) * 0.5,
+            identity=item['id'], species=species, x=x, y=y,
             heading=generator.uniform(-math.pi, math.pi), speed=1.0,
             size=canvases[index], rng=random.Random(generator.getrandbits(30)),
             half_extent=halves[index], variety=variety, lane=lane,
-            lane_bounds=lane_bounds, lane_slack_px=slack)
+            lane_bounds=lane_bounds, lane_slack_px=slack, depth=depth)
         low, high = house.limits(top, bottom)
-        house.y = min(max(house.lane_home + offset * slack, low), high)
+        house.y = min(max(house.y, low), high)
         low, high = SPEED.get(species, SPEED['common'])
         house.speed = generator.uniform(low, high) * VARIETY_SPEED.get(variety, 1.0)
         house._velocity()
         house.turn_at = 0.0
         fishes.append(house)
-    return Stage(fishes, generator, bounds=water_bounds)
+    pool = Stage(fishes, generator, bounds=water_bounds)
+    pool.settle()       # 出生点先自己推到互不咬边，别让玩家看见头两秒硬挤开
+    return pool

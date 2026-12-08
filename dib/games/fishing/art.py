@@ -11,7 +11,7 @@ import math
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-from .scene import ACCENT, FOAM, SURFACE_WATER, load_font, water_line
+from .scene import ACCENT, FOAM, SURFACE_FLAT, SURFACE_WATER, load_font, water_line
 
 BOBBER_FILL = (255, 247, 214)
 BOBBER_RING = (240, 120, 60)
@@ -21,9 +21,11 @@ TENSION_MID = (244, 206, 108)
 TENSION_HIGH = (238, 96, 84)
 STROKE = (10, 22, 32)
 
-# 水面条的厚度：水线基准线以上 26px 到以下 8px（水线振幅 ±6px，都装得下）。
+# 水面条的厚度：水线基准线以上 26px 到以下 18px。上面装得下 ±6px 的水线振幅，
+# 下面装得下最厚 10px 的白沫带 —— 并且这一段高度在底图里恒等于 SURFACE_WATER
+# （见 ``scene.SURFACE_FLAT``），接缝处不会有色差横线。
 SURFACE_ABOVE = 26
-SURFACE_BELOW = 8
+SURFACE_BELOW = SURFACE_FLAT
 
 
 def strip_height():
@@ -45,22 +47,36 @@ def surface_strip(width, strip_top, water_y, phase, sky_crop, pier_crop, pier_wi
                                                                  SURFACE_WATER)
     points = water_line(width, water_y, phase)
     local = [(x, max(-2.0, min(height + 2.0, y - strip_top))) for x, y in points]
-    draw = ImageDraw.Draw(frame)
+    # RGBA 模式：下面几层半透明的白沫/反光要靠它做 alpha 混合（RGB 模式下 4 元组
+    # 颜色会被直接截成不透明，白沫带就成了一条死白的粗线）。
+    draw = ImageDraw.Draw(frame, 'RGBA')
     # 1) 水线以下填水色（多边形一次填完，不做蒙版）
     draw.polygon([(0, height + 2), (width, height + 2)] + list(reversed(local)),
                  fill=SURFACE_WATER)
     # 2) 桥桩与倒影跨过水线：桥那一段直接用底图裁片盖回来
     if pier_crop is not None and pier_width > 0:
         frame.paste(pier_crop, (0, 0))
-    # 3) 水面高光：一条亮线 + 线上方一条更淡的线（代替模糊发光）
-    draw.line([(x, y - 2) for x, y in local], fill=(198, 236, 255), width=1, joint='curve')
-    draw.line(local, fill=FOAM, width=2, joint='curve')
-    # 4) 水面碎光：几段会漂移的短亮线
+    # 3) 白沫带：6~10px 厚，厚度跟着 x 正弦变化 —— 上一版是一条硬直的 2px 线，
+    #    水线看着像用尺子画的。厚度也走正弦，「浪头」处厚、浪谷处薄。
+    foam = [(x, y + 7.0 + 3.0 * math.sin(x / 73.0 + phase * 2.3)) for x, y in local]
+    draw.polygon(foam + list(reversed(local)), fill=FOAM + (182,))
+    #    再压一道更亮的「浪尖」：厚度和相位都换一条更短的波长，边缘才会碎成一片一片，
+    #    而不是跟着水线画一条等宽的弧。
+    crest = [(x, y + 2.5 + 2.0 * math.sin(x / 31.0 - phase * 1.9)) for x, y in local]
+    draw.polygon(crest + list(reversed(local)), fill=FOAM + (228,))
+    # 4) 水面反光：水线以上一条很淡的亮带（12px，跟着另一条正弦），
+    #    让水面「有厚度」而不是一张纸的边。
+    reflect = [(x, y - 9.0 - 2.5 * math.sin(x / 51.0 - phase * 1.4)) for x, y in local]
+    draw.polygon(local + list(reversed(reflect)), fill=(206, 238, 255, 26))
+    # 5) 水面高光：一条亮线 + 线上方一条更淡的线（代替模糊发光）
+    draw.line([(x, y - 2) for x, y in local], fill=(198, 236, 255, 120), width=1, joint='curve')
+    draw.line(local, fill=FOAM + (238,), width=2, joint='curve')
+    # 6) 水面碎光：几段会漂移的短亮线
     for index in range(max(6, width // 190)):
         x = (index * 263 + phase * 42.0) % (width + 120) - 60
         y = water_y + math.sin(index * 1.7 + phase * 1.3) * 3.0 - strip_top
         span = 18 + (index % 4) * 9
-        draw.line([(x, y), (x + span, y)], fill=(236, 250, 255), width=1)
+        draw.line([(x, y), (x + span, y)], fill=(236, 250, 255, 210), width=1)
     return frame
 
 
@@ -238,53 +254,73 @@ def arrow(angle=0.0, size=ARROW_SIZE, progress=1.0, scale=1.0, hot=True, warn=Fa
 
 TENSION_WIDTH = 18
 TENSION_HEIGHT = 240
-TENSION_CAP = 34          # 槽顶那个锚形标记占的高度
+# 填充的内边距：上下各 8px（槽的圆头要留出来），左右各 4px —— **不是各 8px**：
+# 槽总共才 18px 宽，左右各让 8px 就只剩 2px 的绿线，那正是上一版「几乎看不见」的
+# 原因之一。左右各 4px 之后填充有 10px 宽，远看是一条实心绿柱。
+TENSION_PAD = 8
+TENSION_SIDE = 4
+TENSION_SLOT = (9, 20, 30, 190)          # 槽底：深到能在蓝天/水面两种背景上都立住
+TENSION_RIM = (180, 220, 255, 90)        # 1px 描边：只勾个边，不抢填充
+TENSION_TICK = (255, 255, 255, 110)
 
 
 def tension_bar(value, width=TENSION_WIDTH, height=TENSION_HEIGHT, flash=0.0):
-    """右侧竖版张力条：圆角竖槽 + 从下往上的三段渐变填充 + 每 25% 一道刻度。
+    """右侧竖版张力条：圆角深槽 + 从下往上的渐变填充 + 每 25% 一道刻度。
 
-    这一版的三处改动：槽宽收到 18px、内缩到离屏幕边缘 24px（上一版贴边被裁掉一半）、
-    槽顶加一个锚形标记，数值跳变时 ``flash`` 让整条白闪一下 —— 张力是玩家唯一能判断
-    「我是不是快脱钩了」的信息源，必须一眼看得见。
+    这一版按所有者给的尺寸重做：内缩 24px（``TENSION_INSET``）、槽宽 18px、高 240px，
+    槽底 ``rgba(9,20,30,190)`` 圆角 + 1px ``rgba(180,220,255,90)``，填充上下各留 8px、
+    左右各 4px（见 ``TENSION_SIDE`` 的说明），每 25% 一道刻度，张力跳变时整条槽白闪
+    200ms。槽顶那个「锚形小钩子」去掉了 —— 18px 宽之内画个钩子只会糊成一团墨点。
+
+    ``flash`` 由 ``overlay`` 按「数值跳变 → 1.0，之后每帧 -0.09」推到 0，正好 ~200ms。
     """
     value = max(0.0, min(1.0, float(value)))
     flash = max(0.0, min(1.0, float(flash)))
-    total = height + TENSION_CAP
-    frame = Image.new('RGBA', (width, total), (0, 0, 0, 0))
+    width = max(8, int(width))
+    height = max(40, int(height))
+    frame = Image.new('RGBA', (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(frame)
-    top = TENSION_CAP
-    # 槽
-    draw.rounded_rectangle((0, top, width - 1, total - 1), radius=width // 2,
-                           fill=(6, 16, 24, 205), outline=(126, 188, 222, 200), width=1)
-    inner = width - 6
-    usable = height - 8
-    fill_height = int(usable * value)
-    for offset in range(fill_height):
-        ratio = offset / max(1, usable)
-        if ratio < 0.5:
-            color = _mix(TENSION_LOW, TENSION_MID, ratio / 0.5)
-        else:
-            color = _mix(TENSION_MID, TENSION_HIGH, (ratio - 0.5) / 0.5)
-        y = total - 5 - offset
-        draw.line((3, y, 3 + inner - 1, y), fill=color + (245,))
-    # 每 25% 一道刻度（细白线，压在填充之上）
+    radius = max(2, (width - 1) // 2)
+    draw.rounded_rectangle((0, 0, width - 1, height - 1), radius=radius,
+                           fill=TENSION_SLOT, outline=TENSION_RIM, width=1)
+    top = TENSION_PAD
+    bottom = height - 1 - TENSION_PAD
+    usable = max(1, bottom - top)
+    inner_w = max(2, width - 2 * TENSION_SIDE)
+    filled = int(round(usable * value))
+    if filled > 0:
+        bar = Image.new('RGBA', (inner_w, filled), (0, 0, 0, 0))
+        bar_draw = ImageDraw.Draw(bar)
+        for offset in range(filled):
+            ratio = offset / float(usable)          # 0 = 槽底，1 = 槽顶
+            color = _tension_colour(ratio)
+            y = filled - 1 - offset
+            bar_draw.line((0, y, inner_w - 1, y), fill=color + (255,))
+        mask = Image.new('L', (inner_w, filled), 0)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, inner_w - 1, filled - 1),
+                                               radius=max(2, inner_w // 2 - 1), fill=255)
+        frame.paste(bar, (TENSION_SIDE, bottom - filled + 1), mask)
+    # 每 25% 一道刻度：压在填充之上，横跨整个槽宽
     for step in (0.25, 0.5, 0.75, 1.0):
-        y = total - 4 - int(usable * step)
-        draw.line((1, y, width - 2, y), fill=(255, 255, 255, 105), width=1)
-    # 槽顶的锚形标记：一个小小的「钓钩」轮廓
-    cx = width / 2.0
-    anchor_y = TENSION_CAP * 0.42
-    draw.line((cx, anchor_y - 9, cx, anchor_y + 6), fill=(196, 226, 245, 230), width=2)
-    draw.line((cx - 6, anchor_y - 4, cx + 6, anchor_y - 4), fill=(196, 226, 245, 230), width=2)
-    draw.arc((cx - 6, anchor_y - 2, cx + 6, anchor_y + 10), 0, 180,
-             fill=(196, 226, 245, 230), width=2)
+        y = bottom - int(round(usable * step))
+        draw.line((1, y, width - 2, y), fill=TENSION_TICK, width=1)
     if flash > 0:
-        glow = Image.new('RGBA', (width, total), (0, 0, 0, 0))
-        ImageDraw.Draw(glow).rounded_rectangle((0, top, width - 1, total - 1), radius=width // 2,
-                                               outline=(255, 255, 255, int(230 * flash)), width=2)
-        frame = Image.alpha_composite(frame, glow)
+        # 白闪用 composite 而不是「盖一层半透明白」：白色 alpha 叠在深色槽上会变成
+        # 一片灰，看起来像「失效」；直接把整条槽向纯白混过去才是闪。
+        veil = Image.new('RGBA', (width, height), (255, 255, 255, 255))
+        mask = Image.new('L', (width, height), 0)
+        ImageDraw.Draw(mask).rounded_rectangle(
+            (0, 0, width - 1, height - 1), radius=radius,
+            fill=max(0, min(255, int(215 * flash))))
+        frame = Image.composite(veil, frame, mask)
     return frame
+
+
+def _tension_colour(ratio):
+    """张力→颜色：薄荷绿 → 琥珀 → 红。``ratio`` 是这一行在槽里的相对高度。"""
+    if ratio < 0.5:
+        return _mix(TENSION_LOW, TENSION_MID, ratio / 0.5)
+    return _mix(TENSION_MID, TENSION_HIGH, (ratio - 0.5) / 0.5)
 
 
 TENSION_INSET = 24         # 离屏幕右边缘多远（上一版贴边，被裁掉一半）

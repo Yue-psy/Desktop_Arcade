@@ -219,6 +219,133 @@ class WaterColourTests(unittest.TestCase):
         self.assertLess(saturation, 0.30, '浅滩色值的饱和度必须压在 30% 以内')
 
 
+class ShoalTests(unittest.TestCase):
+    """浅滩要**画出沙底本身**，不能只靠调水色（壁纸的蓝会透上来）。"""
+
+    def test_the_sand_band_is_actually_warm(self):
+        built = scene.build_scene(None, 1280, 720)
+        span = built.image.height - built.water_y
+        box = (int(built.image.width * 0.42), int(built.water_y + span * 0.16),
+               int(built.image.width * 0.62), int(built.water_y + span * 0.26))
+        sand = built.image.crop(box).resize((1, 1), Image.Resampling.BOX).getpixel((0, 0))
+        self.assertGreater(sand[0] - sand[2], 20,
+                           f'沙脊那一段还是冷的（R-B={sand[0] - sand[2]}）：{sand}')
+
+    def test_the_flat_band_below_the_waterline_is_the_surface_colour(self):
+        """水面条（每帧重画）和底图的接缝：通道差 ≤8，否则会看见一条横线。"""
+        built = scene.build_scene(None, 1280, 720)
+        row = built.image.crop((0, built.water_y, built.image.width, built.water_y + 2))
+        mean = row.resize((1, 1), Image.Resampling.BOX).getpixel((0, 0))
+        gap = max(abs(mean[index] - scene.SURFACE_WATER[index]) for index in range(3))
+        self.assertLessEqual(gap, 8, f'接缝处差了 {gap} 个色阶：{mean} vs {scene.SURFACE_WATER}')
+
+
+class SurfaceStripTests(unittest.TestCase):
+    """水线要是一条**有白沫的浪**，不是用尺子画的 2px 直线。"""
+
+    @staticmethod
+    def foam_depths(width=640, phase=0.0):
+        sky = Image.new('RGB', (width, art.strip_height()), (26, 32, 40))
+        strip = art.surface_strip(width, 20 - art.SURFACE_ABOVE, 20, phase, sky, None, 0)
+        base = art.SURFACE_ABOVE - 12
+        depths = []
+        for x in range(0, width, 7):
+            depth = 0
+            for y in range(base, min(strip.height, base + 26)):
+                pixel = strip.getpixel((x, y))
+                if sum(pixel) / 3.0 > 168:          # 明显比水色亮 = 白沫
+                    depth = y - base
+            depths.append(depth)
+        return depths
+
+    def test_the_foam_band_is_thicker_than_a_hairline(self):
+        depths = self.foam_depths()
+        self.assertGreaterEqual(max(depths), 8, f'白沫带最厚只有 {max(depths)}px')
+
+    def test_the_foam_band_is_wavy_not_straight(self):
+        depths = self.foam_depths()
+        self.assertGreaterEqual(max(depths) - min(depths), 3,
+                                f'白沫带的厚度几乎不变（{min(depths)}~{max(depths)}），不像浪')
+
+
+class FishHueTests(unittest.TestCase):
+    """五种鱼缩到 110px 宽拼一排，**相邻两种的色相角差 ≥25°**。
+
+    验收图：``build/fish-row.png``（``scratch/fish_row.py`` 出的）。改色用的是
+    「先定色相再反解 RGB」，所以这里直接量 ``skin.PALETTES`` 里的体色 —— 那是画面
+    上鱼身的主色，不是水色那种会被壁纸带偏的东西。
+    """
+
+    @staticmethod
+    def hsv(species):
+        return colorsys.rgb_to_hsv(*[channel / 255.0
+                                     for channel in skin.palette(species)['body'][:3]])
+
+    def test_adjacent_species_are_at_least_25_degrees_apart(self):
+        hues = [self.hsv(species)[0] * 360.0 for species in rules.VARIETIES]
+        for index in range(len(hues) - 1):
+            gap = abs(hues[index] - hues[index + 1])
+            gap = min(gap, 360.0 - gap)
+            self.assertGreaterEqual(
+                gap, 25.0,
+                f'{skin.label(rules.VARIETIES[index])} 和 '
+                f'{skin.label(rules.VARIETIES[index + 1])} 只差 {gap:.1f}°')
+
+    def test_the_green_fish_is_teal_not_olive(self):
+        hue, saturation, _ = self.hsv(rules.GRASS_CARP)
+        self.assertGreaterEqual(hue * 360.0, 160.0, f'草鱼色相 {hue * 360:.0f}° 还是橄榄绿')
+        self.assertLessEqual(hue * 360.0, 175.0)
+        self.assertGreater(saturation, 0.34, '草鱼还是灰的')
+
+    def test_no_species_is_washed_out(self):
+        for species in rules.VARIETIES:
+            _, saturation, value = self.hsv(species)
+            self.assertGreater(saturation, 0.22, f'{skin.label(species)} 的体色太灰')
+            self.assertGreater(value, 0.45)
+
+    def test_the_shark_is_cold_and_its_belly_is_pale(self):
+        hue, _, value = self.hsv(rules.SHARK)
+        self.assertGreater(hue * 360.0, 195.0, '鲨鱼不是冷色')
+        self.assertLess(value, 0.62, '鲨鱼背不够深')
+        belly = skin.palette(rules.SHARK)['belly'][:3]
+        self.assertGreater(min(belly), 225, f'鲨鱼腹部不泛白：{belly}')
+
+
+class DepthLookTests(unittest.TestCase):
+    """纵深三档：越靠后越小越淡，但**白窗和图标不许被雾化**。"""
+
+    @staticmethod
+    def render(species, depth, size=200):
+        return skin.sprite(fake_icon(48, (240, 120, 40, 255)), 0.0, species, size,
+                           phase=0, depth=depth)
+
+    def test_the_far_fish_is_smaller(self):
+        near = self.render(rules.CARP, 1.0)
+        far = self.render(rules.CARP, 0.0)
+        self.assertLess(far.width, near.width)
+        self.assertAlmostEqual(far.width / near.width, 0.88, places=2)
+
+    def test_the_far_fish_is_paler(self):
+        """体色按档位去饱和：前排 0.50 → 中景 0.27 → 后排 0.16（河豚实测）。"""
+        saturations = []
+        for level in range(skin.DEPTH_BANDS):
+            haze, sat, _ = skin.DEPTH_LOOKS[level]
+            body = skin._fog(skin.PALETTES[rules.PUFFER], haze, sat)['body'][:3]
+            saturations.append(colorsys.rgb_to_hsv(*[channel / 255.0
+                                                     for channel in body])[1])
+        self.assertGreater(saturations[0], 0.40)
+        self.assertLess(saturations[1], saturations[0] * 0.65)
+        self.assertLess(saturations[2], saturations[0] * 0.40)
+
+    def test_the_white_window_stays_white_at_every_depth(self):
+        """雾化只降对比度 —— 白窗（图标底）不许跟着变暗，否则图标就认不出了。"""
+        for depth in (1.0, 0.7, 0.35, 0.0):
+            frame = skin.sprite(None, 0.0, rules.CRUCIAN, 200, phase=0, depth=depth)
+            center = frame.getpixel((frame.width // 2, frame.height // 2))
+            self.assertEqual(center[:3], (255, 255, 255), f'depth={depth} 的白窗被雾化了')
+            self.assertEqual(center[3], 255)
+
+
 class SettlementTests(unittest.TestCase):
     def make_trophies(self, count):
         return [{'icon': fake_icon(64, (60 + index * 8, 140, 200, 255)),

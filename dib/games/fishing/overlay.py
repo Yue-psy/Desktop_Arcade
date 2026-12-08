@@ -66,9 +66,11 @@ SWP_NOSENDCHANGING = 0x0400
 FISH_SIZE = 160
 # 精灵预渲染的倾斜档位（度）。档位越少，缓存越小；5 档的观感已经足够「鱼在摆」
 TILTS = (-24.0, -12.0, 0.0, 12.0, 24.0)
-# 每条鱼最多缓存几张精灵（几个倾斜档 × 两个朝向 × 三个摆尾姿态）：一张 280² 的精灵
-# 约 300KB，50 条鱼 × 6 张 ≈ 90MB，已经到顶了 —— 再多就按最近最少使用丢掉。
-SPRITES_PER_FISH = 6
+# 每条鱼最多缓存几张精灵（几个倾斜档 × 两个朝向 × 三个摆尾姿态 × 纵深三档）：
+# 一张 280² 的精灵约 300KB，50 条鱼 × 8 张 ≈ 120MB，已经到顶了 —— 再多就按最近
+# 最少使用丢掉。实际用不到这么多：一条鱼的纵深档几十秒才换一次，换掉之后旧档才会
+# 淘汰，所以稳态就是 6 张（倾斜 × 朝向 × 摆尾）+ 换档时的 1~2 张。
+SPRITES_PER_FISH = 8
 # 换倾斜档位的滞回（度）。
 TILT_HYSTERESIS = 7.0
 # 每帧最多重画几张精灵：一张 260² 的精灵（拷贝 + 图标旋转 + 合成 + 上传）要 2–3ms，
@@ -310,6 +312,9 @@ class FishingOverlay:
         self.settlement = None
         self.hooked = None
         self.flying = None
+        # 鱼层的 z 序钥匙：按纵深排好的 identity 元组。只有它变了才重新摞窗口
+        # （每次「摞一遍」是 51 次 SetWindowPos，不能每帧做）。
+        self.fish_z_key = None
         self.effects = []
         self.panel_key = None
         self.tension_key = None
@@ -573,7 +578,7 @@ class FishingOverlay:
         """按「底 → 顶」的顺序把各层重新摞一遍（每次 HWND_TOP 都会置顶，所以顺序即结果）。"""
         order = [self.layers[name] for name in self.STACK if name in self.layers]
         order += list(self.bubble_layers)
-        order += list(self.fish_layers.values())
+        order += [layer for _identity, layer in self.fish_z_order()]
         order += [self.layers[name] for name in
                   ('angler', 'line', 'hook', 'fx', 'arrow', 'tension', 'toast', 'card', 'panel')
                   if name in self.layers]
@@ -582,6 +587,67 @@ class FishingOverlay:
                 win32gui.SetWindowPos(layer.hwnd, win32con.HWND_TOP, 0, 0, 0, 0,
                                       win32con.SWP_NOMOVE | win32con.SWP_NOSIZE
                                       | win32con.SWP_NOACTIVATE)
+        self.fish_z_key = None
+
+    def fish_z_order(self):
+        """鱼的绘制顺序（**从底到顶**）：焦点鱼最上，然后 depth 大的压在上面。
+
+        「纵深」是本轮视觉返工的第一条：白窗零重叠只解决「图标被压住」，解决不了
+        「一坨」。让后面的鱼变淡变小、并且**压在前面那条的后面**，交叠才会被读成
+        前后关系而不是一团。所以这条顺序里有两个键：
+
+        1. ``focus`` —— 正被遛的那条 / 上鱼展示的那条永远在最上，否则会出现
+           「鱼咬钩了却被一条后排的鱼挡住肚子」；
+        2. ``depth`` —— 近的在上（``depth_level`` 小的在上，同档里 depth 大的在上）。
+
+        最后按 ``identity`` 兜底：不要拿 ``depth`` 当排序键 —— ``depth`` 每帧都在慢慢
+        漂，把它写进键里等于每帧都判定「顺序变了」，于是每帧都重摞 51 个窗口（实测
+        300 帧触发了 80 次）。档位（``depth_level``）才是真正影响观感的量，它几十秒
+        才变一次。
+        """
+        def key(item):
+            identity, _layer = item
+            fish = self.stage.fishes.get(identity) if self.stage is not None else None
+            if fish is None:
+                return (0, 0, identity)           # 已经上岸的鱼：排在最后面
+            focus = 1 if (fish is self.flying
+                          or fish.state in (stage_module.HOOKED, stage_module.HOLD)) else 0
+            return (focus, -skin.depth_level(fish.depth), identity)
+
+        return sorted(self.fish_layers.items(), key=key)
+
+    def restack_fish(self):
+        """只有纵深档/焦点变了才重新摞鱼层；每帧调用，绝大多数帧直接返回。
+
+        为什么不能每帧做：一次就是 51 次 ``SetWindowPos``（换 z 序，不是移动），
+        真机实测 0.3~0.6ms —— 白送的开销。为什么不能塞进 ``Mover``：那个事务带着
+        ``SWP_NOZORDER``，z 序变了也会被忽略。
+        """
+        entries = self.fish_z_order()
+        key = tuple(identity for identity, _layer in entries)
+        if key == self.fish_z_key:
+            return
+        self.fish_z_key = key
+        anchor = (self.bubble_layers[-1].hwnd if self.bubble_layers
+                  else self.layers['basket'].hwnd)
+        started = time.perf_counter()
+        placed = 0
+        for _identity, layer in entries:
+            if not layer.hwnd:
+                continue
+            # 先从底到顶走一遍，**只动真的错了的窗口**：``GW_HWNDPREV`` 就是「紧挨在
+            # 我上面那一层」，和 ``SetWindowPos`` 的 ``hWndInsertAfter`` 是同一个语义。
+            # 一条鱼换档通常只影响它自己和挪位区间里的几个窗口，全量重摞（51 次
+            # SetWindowPos ≈ 10ms）没必要。
+            if win32gui.GetWindow(layer.hwnd, win32con.GW_HWNDPREV) != anchor:
+                win32gui.SetWindowPos(layer.hwnd, anchor, 0, 0, 0, 0,
+                                      win32con.SWP_NOMOVE | win32con.SWP_NOSIZE
+                                      | win32con.SWP_NOACTIVATE | SWP_NOSENDCHANGING)
+                placed += 1
+            anchor = layer.hwnd
+        self.note_step('fish_z', time.perf_counter() - started)
+        self.bump('fish_z')
+        self.bump('fish_z_moved', placed)
 
     def create_layer(self, name, frame, x, y):
         position = self.to_parent(x, y)
@@ -1103,7 +1169,9 @@ class FishingOverlay:
         phase = tail_phase(fish.variety, now)
         if phase != fish.tail_phase:
             fish.tail_phase = phase
-        key = (bucket, facing, phase)
+        # 纵深也进缓存键：档位变化时重画一张（几十秒才一次），换回来还能命中。
+        level = skin.depth_level(fish.depth)
+        key = (bucket, facing, phase, level)
         cache = self.sprites.setdefault(fish.identity, {})
         entry = cache.get(key)
         if entry is None:
@@ -1112,7 +1180,7 @@ class FishingOverlay:
                 return previous          # 本帧预算用完：先沿用上一张，下一帧再画
             self.regen_budget -= 1
             sprite = skin.sprite(self.icons.get(fish.identity), bucket, fish.variety,
-                                 fish.size, mirror=facing, phase=phase)
+                                 fish.size, mirror=facing, phase=phase, depth=fish.depth)
             # 顺手把「预乘 BGRA 字节」也算好存着：重贴时只剩一次 memmove，
             # 不然每换一次摆尾姿态就要重新 convert+tobytes 一遍整图（约 1ms）。
             cache[key] = (sprite, sprite.convert('RGBa').tobytes('raw', 'BGRa'))
@@ -1123,8 +1191,9 @@ class FishingOverlay:
         return entry
 
     def paint_fish(self, now):
-        """每条鱼一个窗口：位置每帧跟，内容只在倾斜档位/朝向变了才重贴。"""
+        """每条鱼一个窗口：位置每帧跟，内容只在倾斜档位/朝向/纵深档变了才重贴。"""
         showcase = self.round.showcase if self.round is not None else None
+        self.restack_fish()          # z 序按纵深排（只在档位变化时真做，见方法注释）
         for fish in self.stage:
             layer = self.fish_layers.get(fish.identity)
             if layer is None:

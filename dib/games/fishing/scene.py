@@ -24,6 +24,10 @@ WATER_DEEP = (6, 26, 44)
 # 水面附近的水色：水面条（每帧重画）和底图的水下第一层都用它，两者之间不会有色差缝。
 # 要比浅滩色更蓝一点 —— 水面那几十像素是天空反射，暖沙色是从它下面才透出来的。
 SURFACE_WATER = (104, 128, 138)
+# 水线以下这么多像素，静态底图里就**恒等于** SURFACE_WATER（雾化层不衰减）。
+# 每帧重画的水面条（``art.surface_strip``）在同样高度上填的也是这个色，两条边对齐
+# 才不会在「水面条和底图的接缝」上看到一条横线。18px = 白沫带最厚 10px + 余量。
+SURFACE_FLAT = 18
 # 三段明度：浅滩 / 中层 / 深沟。三者要拉得开，否则水下是一块平板。
 # 浅滩是**日落暖调下的沙底浅水**（色相 ~46°、饱和 30%、明度 66%），不是偏青的泳池蓝；
 # 中层和深沟保持原来的水蓝/墨蓝不动，三段仍是「亮 → 中 → 暗」。
@@ -34,6 +38,19 @@ SHALLOW_WATER = (168, 156, 118)
 # 分出层次（实测合成 R-B 从 -61 走到 -4，明度 V 从 0.376 走到 0.404，仍高于中层
 # 的 0.322）。再往上加会把壁纸糊死，反而像一层土。
 SHALLOW_STRENGTH = 0.70
+# ---- 沙底（v0.3 第二轮）--------------------------------------------------------
+# 只调「水色」绕不过壁纸：浅滩那一层 70% 的暖色底下仍是蓝天，截图上照样发青。
+# 所以这一版直接把沙底**画出来**：水下 0~28% 那一段的下半部铺一块赭黄沙脊，
+# 软边、低透明度、带纵向起伏；上面再压一层很薄的暖色水膜，沙色才是「透过水看到的」。
+SAND = (208, 176, 116)          # 赭黄（比浅滩水色更黄、更实）
+SAND_ALPHA = 122                # 47% —— 全实会把壁纸糊死，再淡就看不出是沙
+SAND_SPAN = (0.10, 0.44)        # 沙脊占水下高度的区间（浅滩段的下一半 + 过渡）
+SAND_FADE = (0.26, 0.44)        # 从这里开始往深处渐隐 —— 硬底边会像贴了一条色带
+SAND_WAVE = (0.032, 0.014)      # 两条正弦的幅度（占水下高度）
+SAND_BLUR = 12                  # 软边模糊半径（px）
+SHOAL_FILM = (255, 203, 136)    # 暖色水膜
+SHOAL_FILM_ALPHA = 58
+SHOAL_CAUSTIC = (255, 236, 190)  # 沙面上的斜向亮斑
 SHAFT = (188, 232, 255)
 FOAM = (226, 246, 255)
 WOOD = (96, 66, 44)
@@ -196,17 +213,25 @@ def _paint_water(image, sky, width, height, water_y, rng):
             mask.putpixel((0, y), int(255 * strength * max(0.0, min(1.0, value))))
         region = Image.composite(band, region, mask.resize(region.size, Image.Resampling.BILINEAR))
 
+    _paint_shoal(region, width, rng)
+
     image.paste(region, (0, water_y))
 
     # 水面雾化：水下最上面一段统一成 SURFACE_WATER，再往下渐隐回「壁纸透出来的水」。
     # 这一段是「会动的水线」和静态底图的接缝，必须两边同色，否则每帧都能看见一条横线。
-    haze_height = min(56, max(16, (height - water_y) // 6))
+    haze_height = min(64, max(SURFACE_FLAT + 6, (height - water_y) // 6))
     haze = Image.new('RGBA', (width, haze_height), (0, 0, 0, 0))
     haze_draw = ImageDraw.Draw(haze)
     for y in range(haze_height):
-        ratio = y / max(1, haze_height - 1)
-        haze_draw.line([(0, y), (width, y)],
-                       fill=SURFACE_WATER + (int(238 * (1 - ratio) ** 1.5),))
+        if y < SURFACE_FLAT:
+            # 255 = 和水面条的纯色填充**逐位相同**，接缝处通道差恰好 0。
+            # 衰减段从 255 起步（不是从 238）：每行本来就差 8 个色阶，起点的
+            # 落差正好落在自然坡度上，看不出台阶。
+            alpha = 255
+        else:
+            ratio = (y - SURFACE_FLAT) / max(1, haze_height - SURFACE_FLAT)
+            alpha = int(255 * (1 - ratio) ** 1.5)
+        haze_draw.line([(0, y), (width, y)], fill=SURFACE_WATER + (alpha,))
     image.paste(Image.alpha_composite(image.crop((0, water_y, width, water_y + haze_height)).convert('RGBA'),
                                       haze).convert('RGB'), (0, water_y))
 
@@ -276,6 +301,76 @@ def _paint_water(image, sky, width, height, water_y, rng):
         bottom_draw.line([(0, y), (width, y)], fill=WATER_DEEP + (alpha,))
     image.paste(Image.alpha_composite(image.crop((0, water_y, width, height)).convert('RGBA'),
                                       bottom).convert('RGB'), (0, water_y))
+
+
+def _paint_shoal(region, width, rng):
+    """浅滩段画出沙底本身：赭黄沙脊 + 斜向亮斑（沙面焦散）+ 一层薄暖色水膜。
+
+    为什么非画不可：浅滩段只是「在壁纸压暗的结果上叠 70% 的暖沙色」，蓝天壁纸透过
+    来的蓝把 R−B 压到 −4（几乎中性但偏青），截图上读起来仍是一块青绿。沙底画上去
+    之后那一段才真的「暖」起来，而且沙脊的起伏给了水下第一条视觉地平线。
+
+    三层都落在 ``SAND_SPAN`` 附近，全部软边 + 低透明度：硬边会像贴了一张纸。
+    """
+    height = region.height
+    if height < 24:
+        return
+    span = float(height)
+    # 1) 沙脊：一条起伏的顶边 + 平直的底边，整块多边形模糊之后贴上去
+    mask = Image.new('L', region.size, 0)
+    draw = ImageDraw.Draw(mask)
+    top = span * SAND_SPAN[0]
+    bottom = min(span, span * (SAND_SPAN[1] + 0.06))
+    points = []
+    for x in range(0, width + 8, 8):
+        u = min(1.0, x / max(1.0, float(width)))
+        edge = top
+        edge += math.sin(u * math.tau * 1.6 + 1.1) * span * SAND_WAVE[0]
+        edge += math.sin(u * math.tau * 3.9 + 0.4) * span * SAND_WAVE[1]
+        points.append((x, edge))
+    points += [(width, bottom), (0, bottom)]
+    draw.polygon(points, fill=SAND_ALPHA)
+    mask = mask.filter(ImageFilter.GaussianBlur(SAND_BLUR))
+    # 往深处渐隐：硬底边看着像贴了一条色带，沙脊该「沉进」中层水里。
+    fade = Image.new('L', (1, region.height))
+    for y in range(region.height):
+        ratio = y / span
+        if ratio <= SAND_FADE[0]:
+            value = 255
+        elif ratio >= SAND_FADE[1]:
+            value = 0
+        else:
+            value = int(255 * (1.0 - (ratio - SAND_FADE[0]) / (SAND_FADE[1] - SAND_FADE[0])) ** 0.85)
+        fade.putpixel((0, y), max(0, min(255, value)))
+    mask = ImageChops.multiply(mask, fade.resize(region.size, Image.Resampling.BILINEAR))
+    region.paste(Image.new('RGB', region.size, SAND), (0, 0), mask)
+
+    # 2) 斜向亮斑：沙面上的焦散，几道很淡的斜线（和上面的光柱不是一个方向）
+    caustics = Image.new('RGBA', region.size, (0, 0, 0, 0))
+    caustic_draw = ImageDraw.Draw(caustics)
+    for _ in range(max(3, width // 420)):
+        x0 = rng.uniform(-width * 0.05, width * 1.02)
+        y0 = span * rng.uniform(SAND_SPAN[0] * 1.06, SAND_SPAN[1] * 0.94)
+        run = span * rng.uniform(0.035, 0.075)
+        slant = width * rng.uniform(0.02, 0.05)
+        alpha = rng.randint(16, 34)
+        for offset in range(3):                      # 三道错开的细线 = 一道亮斑
+            shift = offset * span * 0.012
+            caustic_draw.line([(x0, y0 + shift), (x0 + slant, y0 + shift - run)],
+                              fill=SHOAL_CAUSTIC + (max(8, alpha - offset * 6),), width=2)
+    region.paste(Image.alpha_composite(region.convert('RGBA'), caustics).convert('RGB'), (0, 0))
+
+    # 3) 暖色水膜：压在沙底上面，越往下越淡 —— 「沙是透过水看到的」
+    film = Image.new('RGBA', region.size, (0, 0, 0, 0))
+    film_draw = ImageDraw.Draw(film)
+    film_bottom = int(span * 0.34)
+    for y in range(film_bottom):
+        ratio = y / max(1, film_bottom - 1)
+        alpha = int(SHOAL_FILM_ALPHA * (1.0 - ratio) ** 1.4)
+        if alpha <= 0:
+            continue
+        film_draw.line([(0, y), (width, y)], fill=SHOAL_FILM + (alpha,))
+    region.paste(Image.alpha_composite(region.convert('RGBA'), film).convert('RGB'), (0, 0))
 
 
 def _paint_pier(image, width, height, water_y):

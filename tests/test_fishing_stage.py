@@ -180,28 +180,43 @@ class LaneTests(unittest.TestCase):
         self.assertEqual(counts, [6, 9, 10, 10, 8, 7])
         self.assertGreater(counts[len(counts) // 2], counts[0])
 
-    def test_fish_stay_inside_their_lane_slack(self):
-        """鱼在自己泳道中线附近上下游动，不超过 ``lane_slack`` 也不穿水线。"""
+    def test_fish_never_leave_the_water(self):
+        """泳道不再是硬夹子之后，水线和底边就是唯一的 y 边界。"""
         pool = make_stage(50)
         now = 0.0
         for _ in range(240):
             now += 1 / 60.0
             pool.update(now, 1 / 60.0, BOUNDS)
             for fish in pool:
-                home = (fish.lane_bounds[0] + fish.lane_bounds[1]) * 0.5
-                self.assertLessEqual(abs(fish.y - home), fish.lane_slack + 1e-6,
-                                     f'{fish.identity} 跑出了泳道抖动区间')
                 self.assertGreaterEqual(fish.y, BOUNDS[1] + HALF - 1e-6)
                 self.assertLessEqual(fish.y, BOUNDS[3] - HALF + 1e-6)
 
-    def test_lane_slack_leaves_room_for_the_white_window(self):
-        """抖动幅度不能让相邻两道的鱼在竖直方向就够到 MIN_GAP 以内。"""
+    def test_lane_slack_is_a_soft_zone_not_a_clamp(self):
+        """泳道只在「离得太远」时给一点回位漂移，不是硬夹子。
+
+        上一版这里保证「2×slack ≤ band − MIN_GAP」，也就是自由区不许碰到隔壁道 ——
+        那正是把 51 条鱼压成六条横带的约束。现在硬保证只有一条（白窗不重叠），
+        泳道自由区取 band 的一半多一点：够鱼上下游动，又比整条带子窄一截。
+        """
         for band in (60.0, 79.8, 100.0, 160.0, 400.0):
             slack = stage.lane_slack(band)
-            self.assertGreaterEqual(slack, 0.0)
-            self.assertLessEqual(2 * slack, max(0.0, band - stage.MIN_GAP) + 1e-9,
-                                 f'band={band} 的抖动 {slack} 会把相邻两道推到一起')
-        self.assertEqual(stage.lane_slack(stage.MIN_GAP * 0.5), 0.0)   # 泳道比白窗还窄
+            self.assertGreater(slack, 0.0)
+            self.assertLess(slack, band * 0.6, f'band={band} 的自由区比泳道还大')
+        self.assertGreater(stage.lane_slack(200.0), stage.lane_slack(100.0))
+
+    def test_lane_pull_drifts_a_stray_fish_back_without_turning_it(self):
+        """跑到远处的那条鱼会慢慢往回飘，但**不改朝向**（改了就像被线牵着走）。"""
+        bounds = (0.0, 500.0, 1600.0, 1000.0)
+        fish = stage.Fish('stray', rules.COMMON, 800.0, 980.0, 0.0, 0.0, SIZE,
+                          random.Random(7), half_extent=HALF, lane=0,
+                          lane_bounds=(500.0, 580.0), lane_slack_px=44.0)
+        fish.heading = 0.0
+        fish.turn_at = 1e9                     # 别让转向噪声混进来
+        start = fish.y
+        for step in range(30):                 # 半秒
+            fish.swim(step / 60.0, 1 / 60.0, bounds)
+        self.assertLess(fish.y, start - 5.0, '离泳道那么远却没有回位漂移')
+        self.assertAlmostEqual(fish.heading, 0.0, places=6)
 
     def test_lanes_split_the_water_evenly(self):
         pool = make_stage(9)
@@ -312,21 +327,56 @@ class WhiteWindowTests(unittest.TestCase):
         self.assertLess(average, 0.5, f'separate 平均 {average:.3f}ms，超了 0.5ms 预算')
         self.assertLess(p95, 0.5, f'separate p95 {p95:.3f}ms，超了 0.5ms 预算')
 
-    def test_spawn_is_spread_not_clumped(self):
-        """开局第一条就这么摊开：同一条泳道里相邻两条的中心距不许小于 MIN_GAP。
+    def test_spawn_covers_the_whole_water_column(self):
+        """出生点铺满整个水下矩形，**上/中/下三段每段至少 20% 的鱼**。
 
-        纯随机会聚成几坨（v0.2 的老毛病），靠排斥硬推开头两秒肉眼可见。
+        上一版按泳道撒点，鱼集中在 0.0~0.65 这个高度区间、下面三分之一基本是空的 ——
+        「鱼全挤在上半屏」就是白窗刚开局会咬边的真正原因。
         """
+        for count, bounds in ((51, BOUNDS), (51, (0.0, 547.0, 1920.0, 1026.0)),
+                              (20, BOUNDS)):
+            pool = make_stage(count) if bounds is BOUNDS else stage.build_stage(
+                [{'id': f'icon-{index}'} for index in range(count)], bounds, SIZE,
+                half_extent=HALF, rng=random.Random(9))
+            low, high = bounds[1], bounds[3]
+            span = high - low
+            thirds = [0, 0, 0]
+            for fish in pool:
+                index = min(2, int((fish.y - low) / span * 3))
+                thirds[index] += 1
+            for index, hits in enumerate(thirds):
+                self.assertGreaterEqual(hits, count * 0.2,
+                                        f'{bounds} 下第 {index} 段只有 {hits}/{count} 条鱼')
+
+    def test_spawn_is_not_scattered_by_lane(self):
+        """同一条泳道的鱼在纵向上也要铺开 —— 落位和泳道彻底解耦。"""
         pool = make_stage(51)
         by_lane = {}
         for fish in pool:
             by_lane.setdefault(fish.lane, []).append(fish)
+        span = BOUNDS[3] - BOUNDS[1]
         for lane, members in by_lane.items():
-            members.sort(key=lambda fish: fish.x)
-            for first, second in zip(members, members[1:]):
-                self.assertGreaterEqual(
-                    second.x - first.x, stage.MIN_GAP,
-                    f'泳道 {lane} 里 {first.identity} 和 {second.identity} 出生时就挤在一起')
+            spread = max(fish.y for fish in members) - min(fish.y for fish in members)
+            self.assertGreater(spread, span * 0.45,
+                               f'泳道 {lane} 的鱼只落在 {spread:.0f}px 的高度里')
+
+    def test_spawn_has_no_white_window_overlap(self):
+        """开局第一帧就不许咬边（``build_stage`` 结尾自己 settle 过）。"""
+        pool = make_stage(51)
+        area, gap, pair = worst_pair(pool)
+        self.assertEqual(area, 0.0, f'{pair[0].identity}/{pair[1].identity} 中心距 {gap:.2f}')
+        self.assertGreaterEqual(gap, stage.MIN_GAP)
+
+    def test_every_fish_gets_a_depth(self):
+        """纵深出生就有，而且三档都有人。"""
+        from dib.games.fishing import skin
+        pool = make_stage(51)
+        levels = set()
+        for fish in pool:
+            self.assertGreaterEqual(fish.depth, 0.0)
+            self.assertLessEqual(fish.depth, 1.0)
+            levels.add(skin.depth_level(fish.depth))
+        self.assertEqual(levels, {0, 1, 2})
 
 
 
