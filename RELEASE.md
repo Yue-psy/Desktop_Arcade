@@ -1,3 +1,29 @@
+# v0.3.1｜修复钓鱼立绘未打包
+
+2026-12-09
+
+## 现象
+
+用 exe 进钓鱼，站在栈桥上的**渔夫是一个纯深色的人形剪影**，不是 `assets/angler.png` 那张卡通钓鱼佬（米色宽檐帽、黑框眼镜、深蓝卫衣 + 卡其马甲、墨绿雨靴）。源码运行 `python app.pyw --game fishing` 画面完全正常。
+
+## 根因
+
+`DeskArcade.spec` 的 `datas` 是**显式清单**（不是整目录 add-data），里面只有 `desk-arcade.ico`、`donation-wechat.jpg`、`donation-alipay.jpg`、`desk-arcade.png` —— **漏了 `angler.png`**。
+
+冻结包解包后 `assets/` 里没有这个文件 → `dib/games/fishing/scene.py` 的 `_portrait()` 捕获 `OSError` 返回 `None` → `_build_angler()` 退到 `_silhouette()` 兜底画剪影。代码按设计「缺图不崩」，所以自检与冒烟都不会报错，只有真进游戏才看得出来。
+
+## 修法
+
+- `DeskArcade.spec` 的 `datas` 补上 `assets/angler.png`（照现有条目写法），并给这段清单加注释说明它必须与代码引用保持同步。
+- `tests/test_build_gate.py` 新增 `AssetPackagingTests`：**不再只断言 `angler.png` 一个名字**，而是扫 `dib/` 里所有图片字面量 + `config.ICON_PATH` / `config.DONATION_IMAGES`，与 spec 的 `datas` 交叉比对 —— 任何「代码要用、`assets/` 里有、但 spec 没列」的素材都让测试红。上游遗留、代码已不引用的 `desktop-icon-billiards.*` 不在检查范围内。另带一条正控：把 `angler.png` 从 spec 临时删掉，同一套判定必须报缺。
+
+## 影响面
+
+- **只影响冻结包**（exe）。源码运行从 v0.3.0 起就一直正常，玩法逻辑、数值、其它画面没有任何改动。
+- 修复后包的体积增加约 `assets/angler.png` 的压缩后大小；再次进入钓鱼即可看到彩色立绘。
+
+---
+
 # v0.3.0｜钓鱼重做，日落浅滩
 
 2026-12-08

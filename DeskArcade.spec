@@ -57,12 +57,17 @@ a = Analysis(
     [entry_script],
     pathex=[],
     binaries=[],
-    # 赞赏码是显式清单（不是整目录 add-data）：漏一张就是个死图，
-    # 与 ``dib/config.py`` 的 ``DONATION_IMAGES`` 必须一一对应。
+    # 素材是显式清单（不是整目录 add-data）：漏一张就是个死图。
+    # 赞赏码与 ``dib/config.py`` 的 ``DONATION_IMAGES`` 必须一一对应；
+    # ``angler.png`` 是钓鱼渔夫立绘（``fishing/scene.py`` 直接读 ``config.ASSETS / 'angler.png'``）。
+    # 漏了它不会崩 —— ``_portrait()`` 捕获 OSError 后走 ``_silhouette()`` 兜底，
+    # 画面里站的是一个纯深色剪影，源码运行正常所以截不出来。**别删这张。**
+    # 这道清单由 ``tests/test_build_gate.py::AssetPackagingTests`` 对着代码引用交叉核对。
     datas=[(icon_path, 'assets'),
            (os.path.join(base_dir, 'assets', 'donation-wechat.jpg'), 'assets'),
            (os.path.join(base_dir, 'assets', 'donation-alipay.jpg'), 'assets'),
-           (os.path.join(base_dir, 'assets', 'desk-arcade.png'), 'assets')],
+           (os.path.join(base_dir, 'assets', 'desk-arcade.png'), 'assets'),
+           (os.path.join(base_dir, 'assets', 'angler.png'), 'assets')],
     hiddenimports=[
         # app.pyw 把 --watchdog 分发到这个模块，辅助进程绝不能从冻结包里掉出去。
         'dib.watchdog',

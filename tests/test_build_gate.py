@@ -126,7 +126,7 @@ class AppProbeTests(unittest.TestCase):
             try:
                 raise ModuleNotFoundError("No module named 'email'")
             except ImportError:
-                raise RuntimeError('包了一层')  # 隐式 __context__
+                raise RuntimeError('包了一层') from None  # 只留隐式 __context__
         except RuntimeError as outer:
             found = APP._missing_modules(outer)
         self.assertTrue(found, '隐式异常链上的 ImportError 也必须被抓到')
@@ -265,7 +265,7 @@ class VersionResourceIdentityTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.text = VERSION_INFO.build_version_info('0.3.0')
+        cls.text = VERSION_INFO.build_version_info('0.3.1')
         # 允许字段折行（长字符串会跨两行），所以 key/value 之间的空白用 \s* 吃掉。
         cls.fields = dict(re.findall(r"StringStruct\(\s*'(\w+)',\s*'((?:[^'\\]|\\.)*)'\s*\)", cls.text))
 
@@ -301,9 +301,9 @@ class VersionResourceIdentityTests(unittest.TestCase):
     def test_the_fields_pinned_by_static_review_are_untouched(self):
         for key, expected in self.PINNED.items():
             self.assertEqual(self.fields[key], expected)
-        self.assertEqual(self.fields['FileVersion'], '0.3.0')
-        self.assertEqual(self.fields['ProductVersion'], '0.3.0')
-        self.assertEqual(self.fields['OriginalFilename'], 'DeskArcade-0.3.0-win-x64.exe')
+        self.assertEqual(self.fields['FileVersion'], '0.3.1')
+        self.assertEqual(self.fields['ProductVersion'], '0.3.1')
+        self.assertEqual(self.fields['OriginalFilename'], 'DeskArcade-0.3.1-win-x64.exe')
 
 
 class ProductArtifactNameTests(unittest.TestCase):
@@ -322,6 +322,105 @@ class ProductArtifactNameTests(unittest.TestCase):
         source = (ROOT / 'build.py').read_text(encoding='utf-8')
         self.assertIn("f'DeskArcade-{version}-win-x64.exe'", source)
         self.assertIn('产物名缺少版本段', source)
+
+
+class AssetPackagingTests(unittest.TestCase):
+    """提交进 ``datas`` 的素材清单必须覆盖代码真正要读的每一张图。
+
+    2026-12 的事故：``spec`` 的 ``datas`` 是显式清单，漏了 ``angler.png`` →
+    ``fishing/scene.py`` 的 ``_portrait()`` 捕获 ``OSError`` 返回 ``None`` →
+    兜底 ``_silhouette()`` 画出一个纯深色剪影。**源码运行完全正常**，所以此前
+    所有截图都没暴露；只有冻结包里的渔夫是一团黑。这类「缺文件被 except 吞掉」
+    的 bug 不会抛异常、不会让自检变红，只能靠「清单 vs 代码引用」的静态比对守住。
+
+    所以断言的不是 ``angler.png`` 一个名字，而是：``dib/`` 里被引用、``assets/``
+    里确实存在的每一张素材，都必须在 ``datas`` 里。
+    """
+
+    @staticmethod
+    def _spec_data_assets(source=None):
+        """从 ``DeskArcade.spec`` 的 ``datas=[...]`` 里读回被打包的素材文件名（小写）。
+
+        spec 不能直接 import（缺 ``DIG_VERSION`` / ``SPECPATH`` 会 ``SystemExit``），
+        所以走静态读法：括号配比截出 ``datas`` 块，再取出块内的图片字面量与
+        块内出现的模块级别名（``icon_path``）的取值。
+        """
+        if source is None:
+            source = (ROOT / 'DeskArcade.spec').read_text(encoding='utf-8')
+        open_at = source.index('datas=[') + len('datas=')
+        depth = 0
+        block = None
+        for index in range(open_at, len(source)):
+            char = source[index]
+            if char in '([{':
+                depth += 1
+            elif char in ')]}':
+                depth -= 1
+                if depth == 0:
+                    block = source[open_at:index + 1]
+                    break
+        if block is None:
+            raise AssertionError('DeskArcade.spec 的 datas=[...] 括号没有闭合')
+        names = {match.group(1).rsplit('/', 1)[-1].lower()
+                 for match in re.finditer(r"'([^']+\.(?:png|jpe?g|ico|gif|webp))'", block)}
+        aliases = dict(re.findall(
+            r"^(\w+)\s*=\s*os\.path\.join\([^\n]*'([^']+\.(?:png|jpe?g|ico|gif|webp))'\)",
+            source, re.M))
+        for identifier, filename in aliases.items():
+            if re.search(rf'\b{re.escape(identifier)}\b', block):
+                names.add(filename.rsplit('/', 1)[-1].lower())
+        return names
+
+    @staticmethod
+    def _referenced_asset_names():
+        """``dib/`` 代码引用的、且 ``assets/`` 里确实存在的素材文件名（小写）。
+
+        两个来源取并集：源码里的图片字面量，以及运行时真正会去读的两份清单
+        （``config.ICON_PATH`` / ``config.DONATION_IMAGES``）。只保留 ``assets/``
+        里存在的文件，所以「不该进包」的东西天然不在结果里：``white-ball.png``
+        落在 ``%APPDATA%``、``donation.jpg`` 只在一句注释里出现过，而上游遗留的
+        ``desktop-icon-billiards.*`` 代码一个引用都没有。
+        """
+        import dib.config as config
+
+        assets = {path.name.lower() for path in (ROOT / 'assets').iterdir() if path.is_file()}
+        literal = re.compile(r"""['"]([A-Za-z0-9_.\-]+\.(?:png|jpe?g|ico|gif|webp))['"]""",
+                             re.IGNORECASE)
+        referenced = set()
+        for path in sorted((ROOT / 'dib').rglob('*.py')):
+            for match in literal.finditer(path.read_text(encoding='utf-8')):
+                name = match.group(1).lower()
+                if name in assets:
+                    referenced.add(name)
+        referenced.add(Path(config.ICON_PATH).name.lower())
+        referenced.update(name.lower() for name, _caption in config.DONATION_IMAGES)
+        return referenced & assets
+
+    def test_every_referenced_asset_is_packed(self):
+        packed = self._spec_data_assets()
+        missing = sorted(self._referenced_asset_names() - packed)
+        self.assertEqual(
+            missing, [],
+            '这些素材代码要用、assets/ 里也有，但 DeskArcade.spec 的 datas 没列：'
+            f'{missing}。漏进冻结包不会崩，只会静默退化成兜底画面。')
+
+    def test_the_angler_portrait_is_packed(self):
+        # 事故本体：没有这一行，冻结包里的渔夫就是一个纯深色剪影。
+        self.assertIn('angler.png', self._spec_data_assets())
+
+    def test_upstream_leftovers_are_not_forced_into_the_build(self):
+        referenced = self._referenced_asset_names()
+        for name in ('desktop-icon-billiards.ico', 'desktop-icon-billiards.png'):
+            self.assertNotIn(name, referenced)
+
+    def test_the_check_actually_catches_a_dropped_asset(self):
+        """正控：把 ``angler.png`` 从 spec 删掉，同一套判定必须报缺 —— 否则闸门是装饰。"""
+        source = (ROOT / 'DeskArcade.spec').read_text(encoding='utf-8')
+        broken = re.sub(
+            r"\s*\(os\.path\.join\(base_dir, 'assets', 'angler\.png'\), 'assets'\)", '', source)
+        self.assertNotEqual(broken, source, '正控前提：spec 里应该能匹配到 angler.png 那一行')
+        missing = self._referenced_asset_names() - self._spec_data_assets(broken)
+        self.assertIn('angler.png', sorted(missing))
 
 
 if __name__ == '__main__':

@@ -27,7 +27,7 @@ v0.3.0 收录两款玩法：
 
 ## 下载与运行
 
-到 [Releases](https://github.com/Yue-psy/Desktop_Arcade/releases) 下载 `DeskArcade-0.3.0-win-x64.exe`，双击即可，不需要安装 Python 或任何运行库。
+到 [Releases](https://github.com/Yue-psy/Desktop_Arcade/releases) 下载 `DeskArcade-0.3.1-win-x64.exe`，双击即可，不需要安装 Python 或任何运行库。
 
 | 操作 | 说明 |
 |---|---|
@@ -76,7 +76,7 @@ python -m venv .venv
 
 ```bash
 .venv\Scripts\python app.pyw --selftest          # 只验证 import 图
-dist\DeskArcade-0.3.0-win-x64.exe --smoketest    # 真做一次桌面 COM 调用
+dist\DeskArcade-0.3.1-win-x64.exe --smoketest    # 真做一次桌面 COM 调用
 ```
 
 架构、目录结构、玩法注册机制见 [docs/COLLECTION_ARCHITECTURE.md](docs/COLLECTION_ARCHITECTURE.md)；v0.2.0 的实测验收数据见 [docs/v0.2-acceptance.md](docs/v0.2-acceptance.md)。
